@@ -4,6 +4,15 @@ namespace ui.kit
 priv const DIALOG_WIDTH: f32 = 420.0
 priv const DIALOG_RADIUS: f32 = 8.0
 
+/// Fill a modal stack with a transparent outside-click target, skipped by Tab and accessibility.
+/// Place it before the input-blocking panel. The stack supplies the tint and the caller binds Escape.
+pub fn scrim<Msg>(mut v: ui.View<Msg>, key: str, move on_close: Msg) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    v.rect(key, ui.Box { style, w: .Fill, h: .Fill })
+    v.on_click(move on_close)
+    v.decorative()
+}
+
 /// Renders a modal overlay dialog themed by `theme` when `open` is true.
 ///
 /// Window-wide isolation of enclosing or unscoped `View.key` shortcuts requires the scrim to
@@ -22,23 +31,17 @@ pub fn dialog<Msg: std.Clone>(
 ) {
     if !open { return }
     let scrim_alpha: f32 = if theme is .Dark { 0.56 } else { 0.36 }
-    let scrim = ui.Color.srgb(0u8, 0u8, 0u8, scrim_alpha)
+    let tint = ui.Color.srgb(0u8, 0u8, 0u8, scrim_alpha)
     let t = kit_theme(theme)
     let surface = t.surface
     let border = t.subtle.with_alpha(0.35)
     let stack_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
-        bg: .Some(scrim)
+        bg: .Some(tint)
     })
     v.stack(key, ui.Box { style: stack_st, w: .Fill, h: .Fill }, |mut v| {
-        let backdrop_st = v.style(ui.Style {
-            bg: .Some(ui.Color.clear())
-            pad: ui.Insets.zero()
-        })
-        v.rect("backdrop", ui.Box { style: backdrop_st, w: .Fill, h: .Fill })
-        v.on_click(on_close.clone())
-        v.decorative()
+        scrim(mut v, "backdrop", on_close.clone())
         v.col("center", ui.Box.fill(), |mut v| {
             v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
             v.row("middle", ui.Box { h: .Hug }, |mut v| {

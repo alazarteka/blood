@@ -55,6 +55,51 @@ pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, 
     }
 }
 
+/// Custom control geometry. Omit selection for a plain push button. Supply
+/// a spoken name when the visible label is a glyph or a truncated title.
+pub struct ActionStyle {
+    pub style: ui.StyleId = ui.StyleId.none()
+    pub w: ui.Sizing = .Hug
+    pub h: ui.Sizing = .Hug
+    pub name: str = ""
+    pub selected: Option<bool> = .None
+}
+
+priv fn describe_action<Msg>(mut v: ui.View<Msg>, name: str, selected: Option<bool>) {
+    if selected is .Some(on) {
+        v.describe_label(name, if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE })
+    } else if !name.is_empty() {
+        v.describe_label(name)
+    }
+}
+
+priv fn focus_style<Msg>(mut v: ui.View<Msg>, key: str, id: ui.StyleId) -> ui.StyleId {
+    let style = v.lookup_style(id)
+    if !style.focus_for.is_none() { return id }
+    v.style(style.with_focus_for(v.scope_id().child(key)))
+}
+
+/// A button with application typography and geometry. The keyboard focus ring,
+/// hit target and accessible selection belong to the same control.
+pub fn action<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: ActionStyle, move msg: Msg) {
+    let style = focus_style(mut v, key, spec.style)
+    v.button_box(key, label, spec.w, spec.h, style, move msg)
+    describe_action(mut v, spec.name, spec.selected)
+}
+
+/// Turn the current row, column or tile into one action before adding its children.
+pub fn item<Msg>(mut v: ui.View<Msg>, name: str, selected: Option<bool>, move msg: Msg) {
+    v.on_click(move msg)
+    describe_action(mut v, name, selected)
+}
+
+/// A single-line input with a string model and a caller-supplied field style.
+/// The scene owns the selection, composition and edit history.
+pub fn input<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, send: |move str| -> Msg) {
+    let style = focus_style(mut v, key, spec.style)
+    v.field(key, label, value, ui.FieldSpec { style, ..spec }, |move t| send(move t))
+}
+
 priv fn field_style<Msg>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme) -> ui.StyleId {
     let t = kit_theme(theme)
     let id = v.scope_id().child(key)
@@ -95,7 +140,7 @@ pub fn picker_field<Msg>(
     send: |move str| -> Msg,
 ) {
     let style = if spec.style.is_none() { field_style(mut v, key, theme) } else { spec.style }
-    v.field(key, label, value, ui.FieldSpec { style, ..spec }, |move t| send(move t))
+    input(mut v, key, label, value, ui.FieldSpec { style, ..spec }, |move t| send(move t))
     let ui.kit.PickerKeys { previous, next, submit } = move keys
     v.on_key(.Up, ui.Mods {}, move previous)
     v.on_key(.Down, ui.Mods {}, move next)

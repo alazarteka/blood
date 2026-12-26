@@ -1,0 +1,93 @@
+namespace ui.kit.action_tests
+
+priv enum Msg { Add, Rename(str), Pin }
+
+priv struct State {
+    priv added: u32 = 0
+    priv name: str = ""
+    priv pinned: bool = false
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(8.0, 4.0) })
+    v.col("list", ui.Box.fill()) { mut v =>
+        ui.kit.action(mut v, "add", "+", ui.kit.ActionStyle {
+            style, name: "Add item", w: .Fixed(36.0), h: .Fixed(28.0)
+        }, .Add)
+        ui.kit.input(mut v, "name", "Name", s.name, ui.FieldSpec { style, h: .Fixed(32.0) }, |move value| .Rename(move value))
+        v.row("pin", ui.Box { h: .Fixed(36.0) }) { mut v =>
+            ui.kit.item(mut v, "Pin to top", .Some(s.pinned), .Pin)
+            v.text("title", "Pin", ui.StyleId.none())
+        }
+    }
+}
+
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Add => s.added += 1
+        .Rename(value) => s.name = move value
+        .Pin => s.pinned = !s.pinned
+    }
+    move cmds
+}
+
+test "sharing a custom style keeps keyboard focus and editing local to each control" {
+    let w = ui.Scene.open<Msg>(32, 240.0, 120.0)
+    let sh = ui.FakeShell {}
+    let s = State {}
+    w.prefer(.Instant)
+    let add = ui.key("list").child("add")
+    let name = ui.key("list").child("name")
+    let press = ui.Tape { steps: [ .Tick { now_ns: 0 }, .Key { key: .Tab }, .Key { key: .Enter } ] }
+    let _ = press.run_with(mut w, mut s, mut sh, ui.OutlineText {}, draw, on)
+    assert s.added == 1
+    assert w.focused() == add
+    assert w.slab.shown.find(add) == .Some(w.slab.shown.focus_anchor.to_u64())
+    assert w.rect_of(add) is .Some(r) && r.w == 36.0 && r.h == 28.0
+    assert w.a11y.speak(add) == "Add item, button"
+    let edit = ui.Tape { steps: [ .Key { key: .Tab }, .Commit { text: "Café" } ] }
+    let _ = edit.run_with(mut w, mut s, mut sh, ui.OutlineText {}, draw, on)
+    assert s.name == "Café"
+    assert w.focused() == name
+    assert w.slab.shown.find(name) == .Some(w.slab.shown.focus_anchor.to_u64())
+    assert w.rect_of(name) is .Some(field) && field.h == 32.0
+    assert w.a11y.node(name) is .Some(node) && node.role is .TextField
+}
+
+test "the whole row toggles its accessible selection beyond the text bounds" {
+    let w = ui.Scene.open<Msg>(32, 240.0, 120.0)
+    let sh = ui.FakeShell {}
+    let s = State {}
+    let pin = ui.key("list").child("pin")
+    let click = ui.Tape { steps: [
+        .Tick { now_ns: 0 }, .Down { x: 210.0, y: 78.0 }, .Up { x: 210.0, y: 78.0 }
+    ] }
+    let _ = click.run_with(mut w, mut s, mut sh, ui.OutlineText {}, draw, on)
+    assert s.pinned
+    assert w.a11y.speak(pin) == "Pin to top, button, selected"
+    w.input_with(mut s, .Activate { id: pin }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert !s.pinned
+    assert w.a11y.node(pin) is .Some(node) && node.flags == ui.SELECTABLE
+}
+
+priv fn plain(s: State, mut v: ui.View<Msg>) {
+    v.col("form", ui.Box.fill()) { mut v =>
+        ui.kit.action(mut v, "add", "Add", ui.kit.ActionStyle {}, .Add)
+        ui.kit.input(mut v, "name", "Name", s.name, ui.FieldSpec {}, |move value| .Rename(move value))
+    }
+}
+
+test "Tab moves the focus ring between unstyled controls" {
+    let w = ui.Scene.open<Msg>(32, 240.0, 120.0)
+    let sh = ui.FakeShell {}
+    let s = State {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, plain)
+    for key in ["add", "name"] {
+        w.input_with(mut s, .Key { key: .Tab }, plain, on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, plain)
+        assert w.focused() == ui.key("form").child(key)
+        assert w.slab.shown.find(w.focused()) == .Some(w.slab.shown.focus_anchor.to_u64())
+    }
+}
