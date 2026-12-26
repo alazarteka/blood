@@ -1,0 +1,38 @@
+namespace ui.kit.tab_layout_tests
+
+priv const SIZING: ui.kit.TabSizing = ui.kit.TabSizing {
+    min_width: 100.0, max_width: 300.0, gap: 4.0, overflow_width: 44.0
+}
+
+test "tabs share the row up to their maximum and reserve no overflow space when they fit" {
+    let wide = ui.kit.tab_layout(2, 1, 800.0, SIZING)
+    assert wide.shown == 2
+    assert wide.width == 300.0
+    let exact = ui.kit.tab_layout(4, 3, 412.0, SIZING)
+    assert exact.first == 0
+    assert exact.shown == 4
+    assert exact.width == 100.0
+}
+
+test "an overflowing strip shifts just far enough to keep the active tab visible" {
+    let start = ui.kit.tab_layout(8, 1, 356.0, SIZING)
+    assert start.first == 0
+    assert start.shown == 3
+    let end = ui.kit.tab_layout(8, 7, 356.0, SIZING)
+    assert end.first == 5
+    assert end.shown == 3
+    assert end.width == 100.0
+    let one = ui.kit.tab_layout(8, 4, 148.0, SIZING)
+    assert one.first == 4
+    assert one.shown == 1
+}
+
+test "empty and narrow strips return an empty range without dividing by zero" {
+    assert ui.kit.tab_layout(0, 0, 800.0, SIZING).shown == 0
+    for room in [0.0f32, 20.0, 147.0] {
+        let strip = ui.kit.tab_layout(8, 7, room, SIZING)
+        assert strip.first == 0
+        assert strip.shown == 0
+        assert strip.width == 0.0
+    }
+}

@@ -8,6 +8,41 @@ pub enum TabVariant {
     Pill
 }
 
+/// Widths in points. The minimum must be positive. The overflow control
+/// occupies its own width plus one gap.
+@derive(Copy)
+pub struct TabSizing {
+    pub min_width: f32
+    pub max_width: f32 = ui.MAX_LAYOUT_F32
+    pub gap: f32 = 0.0
+    pub overflow_width: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct TabLayout {
+    pub first: u64 = 0
+    pub shown: u64 = 0
+    pub width: f32 = 0.0
+}
+
+/// Fits equal-width tabs in one row, hiding as few leading tabs as possible
+/// to keep the active index visible. If no tab fits, only the overflow control remains.
+pub fn tab_layout(count: u64, active: u64, room: f32, spec: TabSizing) -> TabLayout {
+    let space = ui.nonneg_f32(room)
+    let gap = ui.nonneg_f32(spec.gap)
+    let low = ui.nonneg_f32(spec.min_width)
+    let high = ui.nonneg_f32(spec.max_width)
+    if count == 0 || space == 0.0 || low == 0.0 || low > high { return TabLayout {} }
+    let n = count.to_f32()
+    let width = (space - gap * (n - 1.0)) / n
+    if width >= low { return TabLayout { shown: count, width: width.min(high) } }
+    let rest = space - ui.nonneg_f32(spec.overflow_width)
+    if rest < low + gap { return TabLayout {} }
+    let shown = std.num.min(count, (rest / (low + gap)).to_u64())
+    let first = if active < count && active >= shown { active + 1 - shown } else { 0u64 }
+    TabLayout { first, shown, width: (rest / shown.to_f32() - gap).min(high) }
+}
+
 /// Renders a horizontal row of selectable tabs themed by `theme`.
 ///
 /// An empty `labels` slice emits nothing. Each tab is keyed by its index so
