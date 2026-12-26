@@ -1,0 +1,68 @@
+/// Commands added to the desktop shell's existing menu bar. The shell keeps the
+/// standard Edit actions so native fields still receive Paste, Undo and Select All.
+namespace ui.desktop
+
+@derive(Copy, Eq)
+pub enum MenuRole { Document, Settings, Save }
+
+@derive(Copy, Eq)
+pub enum MenuAction { Disabled, Dispatch, SaveSettings }
+
+@derive(Copy, Eq)
+pub enum MenuEvent { Command(u32), Wake }
+
+/// Set the role once for each command. Publish the current window's state when
+/// it changes. A checked command may still be disabled.
+@derive(Copy, Eq)
+pub struct MenuState {
+    pub role: MenuRole = .Document,
+    pub enabled: bool = true,
+    pub checked: bool = false,
+}
+
+/// Publish both routes. AppKit picks the one for the current key window at
+/// validation and again on dispatch, even between two iterations of the app loop.
+pub fn MenuState.action(state: MenuState, settings: bool) -> MenuAction {
+    if settings && state.role == .Save { return .SaveSettings }
+    if !state.enabled || (settings && state.role != .Settings) { return .Disabled }
+    .Dispatch
+}
+
+@derive(Copy, Eq)
+pub enum MenuGroup { Application, File, Named }
+
+/// Place application commands before Services and File after the application.
+/// Other groups extend a native menu of the same name or precede Window.
+pub fn menu_group(application: str, name: str) -> MenuGroup {
+    if application == name { .Application } else if name == "File" { .File } else { .Named }
+}
+
+
+/// An empty title inserts a separator. A key is a Command shortcut.
+pub fn menu_insert(id: u32, group: MenuGroup, name: str, title: str, key: str, shift: bool) needs { MenuBar } {
+    if std.os.target() is .Wasm { return }
+    let placement = match group { .Named => 0u32, .Application => 1u32, .File => 2u32 }
+    MenuBar.insert(placement, name, title, key, if shift { 1 } else { 0 }, id)
+}
+
+priv fn menu_action(action: MenuAction) -> u32 {
+    match action { .Disabled => 0, .Dispatch => 1, .SaveSettings => 2 }
+}
+
+pub fn MenuState.publish(state: MenuState, id: u32) needs { MenuBar } {
+    if std.os.target() is .Wasm { return }
+    MenuBar.update(id, menu_action(state.action(false)), menu_action(state.action(true)), if state.checked { 1 } else { 0 })
+}
+
+/// Wake signals let a native view prompt a separate read without passing any
+/// view data through the command queue. All u32 command IDs remain available.
+pub fn decode_menu_event(value: i64) -> Option<MenuEvent> {
+    if value == -2 { return .Some(.Wake) }
+    if value < 0 || value > 4294967295i64 { return .None }
+    .Some(.Command(value.to_u32()))
+}
+
+pub fn menu_event() -> Option<MenuEvent> needs { MenuBar } {
+    if std.os.target() is .Wasm { return .None }
+    decode_menu_event(MenuBar.read())
+}

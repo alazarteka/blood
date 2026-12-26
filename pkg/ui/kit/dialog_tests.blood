@@ -1,0 +1,71 @@
+namespace ui.kit.dialog_tests
+
+@derive(Copy, Eq)
+priv enum Action {
+    Outside
+    Cancel
+    Discard
+}
+
+priv struct State {
+    result: Option<Action> = .None
+}
+
+priv fn draw(s: State, mut v: ui.View<Action>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        ui.kit.dialog(mut v, "dialog", s.result is .None, "Discard changes?", .Light, .Outside) { mut v =>
+            ui.kit.button(mut v, "cancel", "Keep editing", ui.kit.ButtonStyle {}, .Light, .Cancel)
+            ui.kit.button(mut v, "discard", "Discard", ui.kit.ButtonStyle { kind: .Danger }, .Light, .Discard)
+        }
+    }
+}
+
+priv fn on(mut s: State, move action: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
+    s.result = .Some(action)
+    move cmds
+}
+
+test "Tab and Shift+Tab wrap between dialog actions and Enter activates the first action" {
+    let w = ui.Scene.open<Action>(128, 550.0, 420.0)
+    w.prefer(.Instant)
+    let s = State {}
+    let sh = ui.FakeShell {}
+    let tape = ui.Tape { steps: [.Tick { now_ns: 0 }, .Key { key: .Tab }] }
+    let _ = tape.run_with(mut w, mut s, mut sh, ui.OutlineText {}, draw, on)
+    let dialog = ui.key("root").child("dialog")
+    let panel = dialog.child("center").child("middle").child("panel")
+    let cancel = panel.child("cancel")
+    let discard = panel.child("discard")
+    assert w.a11y.node(dialog.child("backdrop")) is .None
+    assert w.a11y.node(cancel) is .Some(_)
+    assert w.focused() == cancel
+    w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw, on)
+    assert w.focused() == discard
+    w.input_with(mut s, .Key { key: .Tab }, draw, on)
+    assert w.focused() == cancel
+    w.input_with(mut s, .Key { key: .Enter }, draw, on)
+    assert s.result == .Some(.Cancel)
+}
+
+priv fn custom_draw(s: State, mut v: ui.View<Action>) {
+    if s.result is .Some(_) { return }
+    let style = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("overlay", ui.Box { style, w: .Fill, h: .Fill }) { mut v =>
+        ui.kit.scrim(mut v, "outside", .Outside)
+        v.text("cancel", "Cancel", ui.StyleId.none())
+        v.on_click(.Cancel)
+    }
+}
+
+test "a custom scrim dismisses on click and leaves an ordinary click target in Tab order" {
+    let w = ui.Scene.open<Action>(64, 550.0, 420.0)
+    w.prefer(.Instant)
+    let s = State {}
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, custom_draw)
+    w.input_with(mut s, .Key { key: .Tab }, custom_draw, on)
+    assert w.focused() == ui.key("overlay").child("cancel")
+    w.input_with(mut s, .Down { x: 500.0, y: 390.0 }, custom_draw, on)
+    w.input_with(mut s, .Up { x: 500.0, y: 390.0 }, custom_draw, on)
+    assert s.result == .Some(.Outside)
+}

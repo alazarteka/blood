@@ -25,6 +25,7 @@ extern "C" {
 #define BLOOD_DESKTOP_ERR_NO_APP      (-5)
 #define BLOOD_DESKTOP_ERR_NO_BUNDLE   (-6)
 
+
 /* Bitflags for `blood_ui_desktop_open_files`. */
 #define BLOOD_DESKTOP_OPEN_FILES      1u
 #define BLOOD_DESKTOP_OPEN_DIRS       2u

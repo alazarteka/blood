@@ -1,0 +1,51 @@
+namespace ui.desktop_tests
+
+test "settings owns Save independently of the current document" {
+    let save = ui.desktop.MenuState { role: .Save, enabled: false }
+    assert save.action(false) == .Disabled
+    assert save.action(true) == .SaveSettings
+    let dirty = ui.desktop.MenuState { role: .Save }
+    assert dirty.action(false) == .Dispatch
+    assert dirty.action(true) == .SaveSettings
+}
+
+test "only available settings commands can be dispatched from a settings window" {
+    let doc = ui.desktop.MenuState { checked: true }
+    assert doc.action(false) == .Dispatch
+    assert doc.action(true) == .Disabled
+    let settings = ui.desktop.MenuState { role: .Settings }
+    assert settings.action(false) == .Dispatch
+    assert settings.action(true) == .Dispatch
+    let unavailable = ui.desktop.MenuState { role: .Settings, enabled: false, checked: true }
+    assert unavailable.action(true) == .Disabled
+    assert unavailable.action(false) == .Disabled
+}
+
+test "the shell's application and file groups have stable positions" {
+    assert ui.desktop.menu_group("Example", "Example") == .Application
+    assert ui.desktop.menu_group("Example", "File") == .File
+    assert ui.desktop.menu_group("Example", "Tools") == .Named
+}
+
+test "menu wakes never alias valid command IDs" {
+    assert ui.desktop.decode_menu_event(-2) is .Some(.Wake)
+    assert ui.desktop.decode_menu_event(-1) is .None
+    assert ui.desktop.decode_menu_event(0) is .Some(.Command(0))
+    assert ui.desktop.decode_menu_event(64) is .Some(.Command(64))
+    assert ui.desktop.decode_menu_event(255) is .Some(.Command(255))
+    assert ui.desktop.decode_menu_event(4294967295i64) is .Some(.Command(4294967295u32))
+    assert ui.desktop.decode_menu_event(4294967296i64) is .None
+}
+
+test "publishing a menu before a desktop window exists leaves the queue empty" {
+    if std.os.target() is .Wasm { return }
+    provide { std.Unsafe } { provide { ui.desktop.MenuBar } {
+        assert ui.desktop.MenuBar.open() == -1
+        assert ui.desktop.MenuBar.wake() == 0
+        ui.desktop.menu_insert(255, .File, "File", "Save", "s", false)
+        let save = ui.desktop.MenuState { role: .Save, enabled: true }
+        save.publish(255)
+        assert ui.desktop.menu_event() is .None
+    }
+    }
+}

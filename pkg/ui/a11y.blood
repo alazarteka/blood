@@ -914,9 +914,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 is_draggable = is_draggable || mk.draggable
                 is_input_handler = is_input_handler || mk.input_handler
                 if mk.extra == MARK_RADIO { is_radio = true }
-                if mk.extra == MARK_IMAGE {
-                    is_image = true
-                    if mk.value_len > 0u32 { alt_label = .Some((mk.value_at, mk.value_len)) }
+                if mk.extra == MARK_IMAGE { is_image = true }
+                if (mk.extra == MARK_IMAGE || mk.extra == MARK_LABEL) && mk.value_len > 0u32 {
+                    alt_label = .Some((mk.value_at, mk.value_len))
                 }
                 if mk.field_label is .Some(_) { field_label = mk.field_label }
                 flags = flags | mk.flags
