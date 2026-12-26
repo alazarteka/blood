@@ -945,13 +945,13 @@ test "macOS bridge enforces ARC and passes fake notification center denial/resto
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let prod = run_cmd([
             "xcrun", "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
-            "-fsyntax-only", "-Ipkg/ui/desktop", "pkg/ui/desktop/mac/desktop_mac.m",
+            "-fsyntax-only", "-Ipkg/ui/desktop", "pkg/ui/desktop/mac/desktop_mac.m", "pkg/ui/desktop/mac/menu_mac.m",
         ])?
         assert prod.status is std.sys.Exit.Code { code: 0 }
 
         let mrc = run_cmd([
             "xcrun", "clang", "-std=c23", "-fno-objc-arc",
-            "-fsyntax-only", "-Ipkg/ui/desktop", "pkg/ui/desktop/mac/desktop_mac.m",
+            "-fsyntax-only", "-Ipkg/ui/desktop", "pkg/ui/desktop/mac/desktop_mac.m", "pkg/ui/desktop/mac/menu_mac.m",
         ])?
         assert !(mrc.status is std.sys.Exit.Code { code: 0 })
         assert mrc.stderr.contains("must be compiled with -fobjc-arc")

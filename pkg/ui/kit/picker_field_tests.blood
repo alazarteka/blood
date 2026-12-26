@@ -1,0 +1,55 @@
+namespace ui.kit.picker_field_tests
+
+priv enum Msg { Previous, Next, Submit, Alternate, Outside, Edit(str) }
+
+priv struct State {
+    priv query: str = ""
+    priv mark: u32 = 1
+    priv submissions: u32 = 0
+    priv alternates: u32 = 0
+    priv outside: u32 = 0
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box.fill()) { mut v =>
+        v.key(.Down, ui.Mods {}, .Outside)
+        v.key(.Enter, ui.Mods {}, .Outside)
+        let custom = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), radius: 4.0 })
+        ui.kit.picker_field(mut v, "query", "Choose a result", s.query,
+            ui.FieldSpec { h: .Fixed(24.0), style: custom }, .Dark,
+            ui.kit.PickerKeys { previous: .Previous, next: .Next, submit: .Submit },
+            |move value| .Edit(move value))
+        v.on_key(.Enter, ui.Mods { shift: true }, .Alternate)
+    }
+}
+
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Previous => s.mark -= 1
+        .Next => s.mark += 1
+        .Submit => s.submissions += 1
+        .Alternate => s.alternates += 1
+        .Outside => s.outside += 1
+        .Edit(value) => s.query = move value
+    }
+    move cmds
+}
+
+test "picker navigation is local to the focused query and leaves modified Return to its caller" {
+    let w = ui.Scene.open<Msg>(64, 360.0, 120.0)
+    let s = State {}
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let id = ui.key("root").child("query")
+    let tape = ui.Tape { steps: [
+        .Tick { now_ns: 0 }, .Key { key: .Down }, .Key { key: .Enter },
+        .Focus { id }, .Commit { text: "Café" }, .Key { key: .Up },
+        .Key { key: .Enter }, .Key { key: .Enter, mods: ui.Mods { shift: true } },
+    ] }
+    let _ = tape.run_with(mut w, mut s, mut sh, ui.OutlineText {}, draw, on)
+    assert s.outside == 2 && s.mark == 0 && s.submissions == 1 && s.alternates == 1
+    assert s.query == "Café" && w.focused() == id
+    assert w.rect_of(id) is .Some(rect) && rect.h == 24.0
+    w.input_with(mut s, .Key { key: .Down }, draw, on)
+    assert s.mark == 1 && s.outside == 2 && s.query == "Café"
+}
