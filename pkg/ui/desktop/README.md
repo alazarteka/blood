@@ -8,8 +8,8 @@ Optional desktop integration sibling package (`namespace ui.desktop`; `caps: []`
 - `desktop.blood` — public desktop integration API
 - `system.blood` — native `Host.Live` layer over `desktop_abi.h` (short-circuits to `Unsupported` on WebAssembly)
 - `menu.blood`, `menu_tests.blood` — menu groups, command state and event decoding
-- `mac/menu_mac.m`, `mac/settings.h` — AppKit command targets and the Settings window host
-- `menu_stub.c` — unsupported menu service on Linux and Windows
+- `menu_appkit.blood`, `menu_settings.blood` — AppKit command targets and the Settings window host
+- `menu_runtime.blood` — runtime selectors and native method signatures
 - `memory.blood` — deterministic in-memory `Host.Memory` test double and `MemoryDesktopCtrl`
 - `cred.blood` — pure-Blood `CredentialHost` service and deterministic in-memory `CredentialHost.Memory` / `MemoryCredentialCtrl` test double
 - `cred_darwin.blood` — native Darwin Keychain `CredentialHost.Live` layer over `KeychainSys` (fails `CredentialError.Unsupported` on non-Darwin targets)
@@ -21,7 +21,7 @@ Optional desktop integration sibling package (`namespace ui.desktop`; `caps: []`
 
 ## Native menus and Settings
 
-Provide `ui.desktop.MenuBar` on the UI thread. After opening the first shell
+Provide `ui.desktop.MenuBar` inside `provide { std.Unsafe }` on the UI thread. After opening the first shell
 window, call `MenuBar.open()`. A negative descriptor means no menu is available.
 Otherwise register the borrowed descriptor with the event loop. Insert each
 command once with a stable ID and publish its current state.
@@ -37,10 +37,10 @@ save.publish(11)
 
 Drain `ui.desktop.menu_event()` until `.None` and check the chosen command
 against the active document before applying it. `.Wake` signals a separate
-native request. Refresh command state after a change. Existing Edit actions
+native request sent with `MenuBar.wake()`. Refresh command state after a change. Existing Edit actions
 stay on the responder chain, including in secure text fields.
 
-On macOS, subclass `BloodSettingsWindow` to supply the form, `canSaveSettings`,
+On macOS, call `MenuBar.open()` before registering a subclass of `BloodSettingsWindow` to supply the form, `canSaveSettings`,
 `saveSettings:` and `resetSettings`. Reuse `currentSettings` while it is open.
 Call `showSettings` to bring the window forward. Closing ends editing, calls
 `resetSettings`, releases the active form and returns focus to its opener.

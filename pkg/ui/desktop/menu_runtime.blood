@@ -1,0 +1,119 @@
+/// The Objective-C runtime owns the AppKit classes. The menu and window
+/// code use only the typed method signatures declared here.
+namespace ui.desktop
+
+@repr(C) @derive(Copy)
+priv struct MenuRect { priv x: f64, priv y: f64, priv width: f64, priv height: f64 }
+
+@repr(C) @derive(Copy)
+priv struct MenuSize { priv width: f64, priv height: f64 }
+
+/// Native menu access belongs to the UI thread. The public methods do
+/// nothing on systems without AppKit.
+@target(os: "macos")
+pub extern service MenuBar {
+    priv fn symbol(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @c_symbol("NSApp") priv fn app_slot() -> std.ffi.Ptr<u64>
+    priv fn load(mut value: u64, slot: u64, n: u64) -> u64 = "memcpy"
+    priv fn keep(owner: u64, key: u64, value: u64, policy: u64) = "objc_setAssociatedObject"
+    priv fn associated(owner: u64, key: u64) -> u64 = "objc_getAssociatedObject"
+    priv fn pipe(@ptr mut fds: [i32]) -> i32 = "pipe"
+    priv fn control(fd: i32, cmd: i32, ...arg: i32) -> i32 = "fcntl"
+    priv fn close(fd: i32) -> i32 = "close"
+    priv fn receive(fd: i32, @ptr mut event: [i64], n: u64) -> i64 fails { std.os.Errno } = "read"
+    priv fn send(fd: i32, @ptr event: [i64], n: u64) -> i64 fails { std.os.Errno } = "write"
+
+    @indirect priv fn named(fp: u64, name: std.ffi.CStr) -> u64
+    @indirect priv fn subclass(fp: u64, parent: u64, name: std.ffi.CStr, bytes: u64) -> u64
+    @indirect priv fn meta(fp: u64, cls: u64) -> u64
+    @indirect priv fn add(fp: u64, cls: u64, sel: u64, imp: u64, types: std.ffi.CStr) -> u8
+    @indirect priv fn register(fp: u64, cls: u64)
+    @indirect priv fn protocol(fp: u64, cls: u64, protocol: u64) -> u8
+    @indirect priv fn implementation(fp: u64, cls: u64, sel: u64) -> u64
+    @indirect priv fn get(fp: u64, obj: u64, sel: u64) -> u64
+    @indirect priv fn flag(fp: u64, obj: u64, sel: u64) -> u8
+    @indirect priv fn call(fp: u64, obj: u64, sel: u64)
+    @indirect priv fn toggle(fp: u64, obj: u64, sel: u64, value: u8)
+    @indirect priv fn put(fp: u64, obj: u64, sel: u64, value: u64)
+    @indirect priv fn both(fp: u64, obj: u64, sel: u64, a: u64, b: u64)
+    @indirect priv fn one(fp: u64, obj: u64, sel: u64, value: u64) -> u64
+    @indirect priv fn test_value(fp: u64, obj: u64, sel: u64, value: u64) -> u8
+    @indirect priv fn string(fp: u64, obj: u64, sel: u64, bytes: [u8], encoding: u64) -> u64
+    @indirect priv fn item(fp: u64, obj: u64, sel: u64, title: u64, action: u64, key: u64, index: u64) -> u64
+    @indirect priv fn init_item(fp: u64, obj: u64, sel: u64, title: u64, action: u64, key: u64) -> u64
+    @indirect priv fn init_window(fp: u64, obj: u64, sel: u64, move rect: MenuRect, style: u64, backing: u64, deferred: u8) -> u64
+    @indirect priv fn beep(fp: u64)
+
+    @c_symbol("blood_ui_desktop_validate") priv fn validate_fn() -> std.ffi.CFn<fn(u64, u64, u64) -> u8>
+    @c_symbol("blood_ui_desktop_choose") priv fn choose_fn() -> std.ffi.CFn<fn(u64, u64, u64)>
+    @c_symbol("blood_ui_desktop_settings_current") priv fn current_fn() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @c_symbol("blood_ui_desktop_settings_init") priv fn init_fn() -> std.ffi.CFn<fn(u64, u64, move MenuSize, u64) -> u64>
+    @c_symbol("blood_ui_desktop_settings_show") priv fn show_fn() -> std.ffi.CFn<fn(u64, u64)>
+    @c_symbol("blood_ui_desktop_settings_closing") priv fn closing_fn() -> std.ffi.CFn<fn(u64, u64, u64)>
+    @c_symbol("blood_ui_desktop_settings_save") priv fn save_fn() -> std.ffi.CFn<fn(u64, u64, u64)>
+    @c_symbol("blood_ui_desktop_settings_allowed") priv fn allowed_fn() -> std.ffi.CFn<fn(u64, u64) -> u8>
+    @c_symbol("blood_ui_desktop_settings_reset") priv fn reset_fn() -> std.ffi.CFn<fn(u64, u64)>
+    @c_symbol("blood_ui_desktop_settings_cancel") priv fn cancel_fn() -> std.ffi.CFn<fn(u64, u64, u64)>
+    @c_symbol("blood_ui_desktop_settings_key") priv fn key_fn() -> std.ffi.CFn<fn(u64, u64, u64) -> u8>
+}
+
+/// RTLD_DEFAULT is -2 on Darwin and zero on the GNUstep replay host.
+/// Runtime lookup uses the real selectors when the compiler emits Darwin
+/// stubs for a Linux target.
+priv fn menu_symbol(name: std.ffi.CStr) -> u64 needs { MenuBar } {
+    MenuBar.symbol(if std.os.macos() { std.u64.MAX - 1 } else { 0 }, name)
+}
+
+priv fn menu_class(name: std.ffi.CStr) -> u64 needs { MenuBar } { MenuBar.named(menu_symbol(c"objc_getClass"), name) }
+priv fn menu_selector(name: std.ffi.CStr) -> u64 needs { MenuBar } { MenuBar.named(menu_symbol(c"sel_registerName"), name) }
+priv fn menu_send() -> u64 needs { MenuBar } { menu_symbol(c"objc_msgSend") }
+priv fn menu_get(obj: u64, method: std.ffi.CStr) -> u64 needs { MenuBar } {
+    if obj == 0 { 0 } else { MenuBar.get(menu_send(), obj, menu_selector(method)) }
+}
+priv fn menu_flag(obj: u64, method: std.ffi.CStr) -> bool needs { MenuBar } {
+    obj != 0 && MenuBar.flag(menu_send(), obj, menu_selector(method)) != 0
+}
+priv fn menu_test(obj: u64, method: std.ffi.CStr, value: u64) -> bool needs { MenuBar } {
+    obj != 0 && MenuBar.test_value(menu_send(), obj, menu_selector(method), value) != 0
+}
+priv fn menu_call(obj: u64, method: std.ffi.CStr) needs { MenuBar } {
+    if obj != 0 { MenuBar.call(menu_send(), obj, menu_selector(method)) }
+}
+priv fn menu_put(obj: u64, method: std.ffi.CStr, value: u64) needs { MenuBar } {
+    if obj != 0 { MenuBar.put(menu_send(), obj, menu_selector(method), value) }
+}
+priv fn menu_one(obj: u64, method: std.ffi.CStr, value: u64) -> u64 needs { MenuBar } {
+    if obj == 0 { 0 } else { MenuBar.one(menu_send(), obj, menu_selector(method), value) }
+}
+priv fn menu_keep(owner: u64, key: std.ffi.CStr, obj: u64) needs { MenuBar } {
+    if owner != 0 { MenuBar.keep(owner, menu_selector(key), obj, 1) } // retain, nonatomic
+}
+priv fn menu_saved(owner: u64, key: std.ffi.CStr) -> u64 needs { MenuBar } {
+    if owner == 0 { 0 } else { MenuBar.associated(owner, menu_selector(key)) }
+}
+priv fn menu_number(n: u64) -> u64 needs { MenuBar } {
+    menu_one(menu_class(c"NSNumber"), c"numberWithUnsignedLongLong:", n)
+}
+priv fn menu_value(owner: u64, key: std.ffi.CStr) -> u64 needs { MenuBar } {
+    menu_get(menu_saved(owner, key), c"unsignedLongLongValue")
+}
+priv fn menu_string(bytes: [u8]) -> u64 needs { MenuBar } {
+    if bytes.len > MAX_INPUT_BYTES { return 0 }
+    for byte in bytes { if byte == 0 { return 0 } }
+    let obj = menu_get(menu_class(c"NSString"), c"alloc")
+    let text = MenuBar.string(menu_send(), obj, menu_selector(c"initWithBytes:length:encoding:"), bytes, 4)
+    menu_get(text, c"autorelease")
+}
+priv fn menu_method(cls: u64, name: std.ffi.CStr, imp: u64, signature: std.ffi.CStr) -> bool needs { MenuBar } {
+    MenuBar.add(menu_symbol(c"class_addMethod"), cls, menu_selector(name), imp, signature) != 0
+}
+priv fn menu_main() -> bool needs { MenuBar } { menu_flag(menu_class(c"NSThread"), c"isMainThread") }
+priv fn menu_app() -> u64 needs { MenuBar } {
+    // Reading NSApp avoids creating an NSApplication in a headless process.
+    let value = 0u64
+    let _ = MenuBar.load(mut value, MenuBar.app_slot().raw(), 8)
+    value
+}
+priv fn menu_pool() -> u64 needs { MenuBar } {
+    menu_get(menu_get(menu_class(c"NSAutoreleasePool"), c"alloc"), c"init")
+}

@@ -25,20 +25,6 @@ extern "C" {
 #define BLOOD_DESKTOP_ERR_NO_APP      (-5)
 #define BLOOD_DESKTOP_ERR_NO_BUNDLE   (-6)
 
-/* Application menu. Calls run on the UI thread. The descriptor is borrowed.
- * Each queued i64 is a u32 command ID, or -2 for a wake. Read returns -1
- * when empty. Updating both actions keeps validation synchronous in AppKit. */
-enum blood_menu_group { BLOOD_MENU_NAMED, BLOOD_MENU_APPLICATION, BLOOD_MENU_FILE };
-enum blood_menu_action { BLOOD_MENU_DISABLED, BLOOD_MENU_DISPATCH, BLOOD_MENU_SAVE_SETTINGS };
-int32_t blood_ui_desktop_menu_open(void);
-void blood_ui_desktop_menu_insert(
-    uint32_t group, const uint8_t *name, uint64_t name_len,
-    const uint8_t *title, uint64_t title_len, const uint8_t *key, uint64_t key_len,
-    uint32_t shift, uint32_t id
-);
-void blood_ui_desktop_menu_update(uint32_t id, uint32_t document, uint32_t settings, uint32_t checked);
-int64_t blood_ui_desktop_menu_read(void);
-int32_t blood_ui_desktop_menu_wake(void);
 
 /* Bitflags for `blood_ui_desktop_open_files`. */
 #define BLOOD_DESKTOP_OPEN_FILES      1u

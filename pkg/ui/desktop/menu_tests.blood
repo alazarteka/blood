@@ -39,11 +39,13 @@ test "menu wakes never alias valid command IDs" {
 
 test "publishing a menu before a desktop window exists leaves the queue empty" {
     if std.os.target() is .Wasm { return }
-    provide { ui.desktop.MenuBar } {
+    provide { std.Unsafe } { provide { ui.desktop.MenuBar } {
         assert ui.desktop.MenuBar.open() == -1
+        assert ui.desktop.MenuBar.wake() == 0
         ui.desktop.menu_insert(255, .File, "File", "Save", "s", false)
         let save = ui.desktop.MenuState { role: .Save, enabled: true }
         save.publish(255)
         assert ui.desktop.menu_event() is .None
+    }
     }
 }
