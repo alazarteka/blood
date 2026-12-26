@@ -72,8 +72,10 @@ test "the whole row toggles its accessible selection beyond the text bounds" {
 }
 
 priv fn plain(s: State, mut v: ui.View<Msg>) {
-    ui.kit.action(mut v, "add", "Add", ui.kit.ActionStyle {}, .Add)
-    ui.kit.input(mut v, "name", "Name", s.name, ui.FieldSpec {}, |move value| .Rename(move value))
+    v.col("form", ui.Box.fill()) { mut v =>
+        ui.kit.action(mut v, "add", "Add", ui.kit.ActionStyle {}, .Add)
+        ui.kit.input(mut v, "name", "Name", s.name, ui.FieldSpec {}, |move value| .Rename(move value))
+    }
 }
 
 test "Tab moves the focus ring between unstyled controls" {
@@ -85,7 +87,7 @@ test "Tab moves the focus ring between unstyled controls" {
     for key in ["add", "name"] {
         w.input_with(mut s, .Key { key: .Tab }, plain, on)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, plain)
-        assert w.focused() == ui.key(key)
+        assert w.focused() == ui.key("form").child(key)
         assert w.slab.shown.find(w.focused()) == .Some(w.slab.shown.focus_anchor.to_u64())
     }
 }
