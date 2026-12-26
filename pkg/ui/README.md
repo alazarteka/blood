@@ -45,7 +45,31 @@ To try a larger app from a clone of the Blood repository:
 blood run ui.checklist.main
 ```
 
-The [examples](examples/) folder has that checklist, a [showcase](examples/smoke.blood) of text, canvas drawing, images and icons, and a motion lab.
+The [examples](examples/) folder has that checklist, a [showcase](examples/smoke.blood) of text, canvas drawing, images and icons, a motion lab, and a [component gallery](examples/gallery.blood).
+
+### Component gallery
+
+Run `blood run ui.gallery.main` from the repository root. In the picker, try
+**Arrows**, **Filter**, **No match** or **Undo** by hand. **Reset** starts with
+a fresh query and edit history. **Run check** replays the selected example
+and reports the first step that disagrees with the expected result.
+
+The gallery, tests and screenshots share the same examples. To add a regression,
+add an entry to `examples()` in [gallery.blood](examples/gallery.blood). Give
+it a stable name, a short instruction and the expected state after each input.
+The runner checks focus, text, highlighted rows, applied style and undo history.
+The test also checks layout and contrast at two widths in light and dark modes.
+
+```sh
+blood test pkg/ui/examples/gallery_tests.blood pkg/ui/kit/picker_field_tests.blood
+blood build --dev ui.gallery_frames.main -o gallery-frames
+mkdir -p frames
+(cd frames && ../gallery-frames)
+```
+
+The headless exporter writes one PNG per example and theme. It needs the native
+renderer. The interaction tests use `ui.FakeShell` and need no display.
+
 
 ## Add it to a project
 
@@ -187,7 +211,21 @@ ui.kit.switch(mut v, "dark", "Dark mode", s.dark, .Toggle, .Dark)
 ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Save)
 ```
 
-It also has accordions, avatars, badges, cards, checkboxes, dialogs, dividers, drawers, menus, popovers, progress bars and meters, radio groups, segmented controls, selects, skeletons, sliders, spinners, tabs, toasts and tooltips.
+For an editable result list, give `ui.kit.picker_field` your three commands.
+The field owns typing, selection and undo. The caller filters the rows and
+decides what to do when the user presses Return.
+
+```blood
+ui.kit.picker_field(mut v, "query", "Find a style", s.query, ui.FieldSpec {}, s.theme,
+    ui.kit.PickerKeys { previous: .Previous, next: .Next, submit: .Submit },
+    |move text| .Edit(move text))
+```
+
+Use `action`, `tool_button`, `item` and `input` for custom typography or geometry.
+They keep the native focus, selection and activation routes. Use `scrim` for a
+modal backdrop with pointer dismissal. Bind Escape on the modal panel.
+
+The kit also has accordions, avatars, badges, cards, checkboxes, dialogs, dividers, drawers, menus, popovers, progress bars and meters, radio groups, segmented controls, selects, skeletons, sliders, spinners, tabs, toasts and tooltips.
 
 ## Commands
 

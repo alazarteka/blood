@@ -1,0 +1,63 @@
+namespace ui.gallery
+
+test "all picker examples replay in both themes and widths" {
+    let catalogue = examples()
+    assert !catalogue.is_empty()
+    for i in 0..catalogue.len() {
+        assert !catalogue[i].checks.is_empty()
+        for j in 0..i { assert catalogue[j].name != catalogue[i].name }
+        for theme in [ui.tokens.Theme.Light, ui.tokens.Theme.Dark] {
+            for width in [408.0f32, WIDTH] {
+                let s = State { catalogue: catalogue.clone(), theme, example: i }
+                let w = ui.Scene.open<Msg>(128, width, HEIGHT)
+                let sh = ui.FakeShell {}
+                start(mut w, mut s, mut sh)
+                if s.status is .Failed(step) {
+                    provide { std.sys.SystemStdio } {
+                        std.sys.Stdio.eprintln("${catalogue[i].name} failed at step $step")
+                    }
+                }
+                assert s.status is .Passed
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+                let root = stage(s.generation)
+                assert w.a11y.node(root.child("query")) is .Some(f) && f.role is .TextField && f.label_len > 0
+                if s.picker.menu.highlighted is .Some(row) {
+                    let id = root.child(STYLES[row.to_u64()])
+                    assert w.a11y.node(id) is .Some(a) && (a.flags & ui.SELECTED) != 0u8
+                } else {
+                    assert w.a11y.node(root.child("empty")) is .Some(_)
+                }
+                let findings = ui.lint_layout(w, ui.LayoutLintConfig { theme })
+                ui.lint_contrast(w, ui.ContrastConfig { theme }, mut findings)
+                if !findings.is_empty() {
+                    provide { std.sys.SystemStdio } {
+                        for f in findings { std.sys.Stdio.eprintln("${catalogue[i].name} ${width} ${f.detail} at ${f.rect.x},${f.rect.y} measured ${f.measured}") }
+                    }
+                }
+                assert findings.is_empty()
+            }
+        }
+    }
+}
+
+test "a pointer chooses the visible row and changing example restores a focused, clean picker" {
+    let s = State { catalogue: examples() }
+    let w = ui.Scene.open<Msg>(128, WIDTH, HEIGHT)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(rect) = w.rect_of(stage(s.generation).child("Heading")) else { assert false; return }
+    let x = rect.x + rect.w / 2.0
+    let y = rect.y + rect.h / 2.0
+    let click = ui.Tape { steps: [.Move { x, y }, .Down { x, y }, .Up { x, y }] }
+    let _ = click.run_with(mut w, mut s, mut sh, ui.OutlineText {}, draw, on)
+    assert s.picker.applied == 1
+    assert s.picker.history.len() == 1
+    let select = ui.key("gallery").child("examples").child("picker-filter")
+    let change = ui.Tape { steps: [.Activate { id: select }] }
+    let _ = change.run_with(mut w, mut s, mut sh, ui.OutlineText {}, draw, on)
+    assert s.catalogue[s.example].name == "picker-filter"
+    assert s.picker.applied == 0
+    assert s.picker.history.is_empty()
+    assert w.focused() == stage(s.generation).child("query")
+}

@@ -1,0 +1,7 @@
+namespace ui.gallery_frames
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        if ui.gallery.capture() { 0 } else { 1 }
+    }
+}
