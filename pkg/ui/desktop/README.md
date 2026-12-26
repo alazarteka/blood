@@ -8,8 +8,8 @@ Optional desktop integration sibling package (`namespace ui.desktop`; `caps: []`
 - `desktop.blood` — public desktop integration API
 - `system.blood` — native `Host.Live` layer over `desktop_abi.h` (short-circuits to `Unsupported` on WebAssembly)
 - `menu.blood`, `menu_tests.blood` — menu groups, command state and event decoding
-- `menu_appkit.blood`, `menu_settings.blood` — AppKit command targets and the Settings window host
-- `menu_runtime.blood` — runtime selectors and native method signatures
+- `menu_appkit.blood`, `settings.blood` — AppKit command targets and the Settings window host
+- `objc.blood` — runtime selectors and native method signatures
 - `memory.blood` — deterministic in-memory `Host.Memory` test double and `MemoryDesktopCtrl`
 - `cred.blood` — pure-Blood `CredentialHost` service and deterministic in-memory `CredentialHost.Memory` / `MemoryCredentialCtrl` test double
 - `cred_darwin.blood` — native Darwin Keychain `CredentialHost.Live` layer over `KeychainSys` (fails `CredentialError.Unsupported` on non-Darwin targets)
