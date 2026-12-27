@@ -576,6 +576,9 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, 
     if (button == 0x110u) {
         s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
         push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+    } else if (button == 0x111u) {
+        push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP,
+                   xkb_mods(s->xkb_st) | UI_BUTTON_RIGHT, s->ptr_x, s->ptr_y);
     }
 }
 // Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.

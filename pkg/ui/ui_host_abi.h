@@ -158,6 +158,10 @@
 // serialized.
 #define UI_CLOSE_WRONG_THREAD 1uLL
 
+// EV_DOWN and EV_UP mods carry the button in bits 16..17; 0 is the left one. Matches
+// ui.engine.BUTTON_SHIFT in pkg/ui/window/core.blood.
+#define UI_BUTTON_RIGHT (1u << 16)
+
 // EV_SCROLL (kind == 6) high-bit packing inside HostEvent.mods (bits 16..22; 0 leaves legacy
 // discrete/unphased wheel events identical across all platforms). Matches ui.engine.WHEEL_* in
 // pkg/ui/shell_core.blood.

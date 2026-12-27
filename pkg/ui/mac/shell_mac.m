@@ -1430,6 +1430,18 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     if (wake) post_wakeup_event();
 }
 
+static void push_right_button(MacShell *s, NSView *view, NSEvent *e, uint32_t kind) {
+    double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+    NSPoint pt = [view convertPoint:e.locationInWindow fromView:nil];
+    inbox_push(s, (HostEvent){
+        .kind = kind,
+        .mods = translate_mods(e.modifierFlags) | UI_BUTTON_RIGHT,
+        .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+        .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+        .t_ns = shell_now_ns(s),
+    });
+}
+
 @implementation UiMetalView
 - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
 - (BOOL)isFlipped { return YES; }
@@ -1471,6 +1483,24 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
         }
     }
     [super mouseDown:e];
+}
+
+- (void)pushRightButton:(NSEvent *)e kind:(uint32_t)kind {
+    BORROW_SHELL(s, self.shellHandle);
+    if (!s) return;
+    s->pointer_on_sibling = false;
+    push_right_button(s, self, e, kind);
+}
+
+// AppKit sends these only for clicks inside the view, and pairs every release with its press.
+- (void)rightMouseDown:(NSEvent *)e {
+    [self pushRightButton:e kind:UI_INBOX_EV_DOWN];
+    [super rightMouseDown:e];
+}
+
+- (void)rightMouseUp:(NSEvent *)e {
+    [self pushRightButton:e kind:UI_INBOX_EV_UP];
+    [super rightMouseUp:e];
 }
 
 - (void)updateTrackingAreas {
@@ -3301,7 +3331,13 @@ static uint64_t blood_ui_poll_impl(
                         }
                     } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
                         bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
-                        if (!over_overlay) {
+                        if (over_overlay) {
+                            // As with the left button, AppKit never sees a click on an active overlay.
+                            if (dst->metal_view && t != NSEventTypeRightMouseDragged) {
+                                push_right_button(dst, dst->metal_view, e,
+                                                  t == NSEventTypeRightMouseDown ? UI_INBOX_EV_DOWN : UI_INBOX_EV_UP);
+                            }
+                        } else {
                             end_shell_borrow(dst);
                             dst = NULL;
                             tl_live_poll.in_appkit_send = true;

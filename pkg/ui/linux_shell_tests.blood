@@ -2385,6 +2385,12 @@ int main(void) {
     expect(&s, EV_SCROLL, UI_MOD_CMD);
     expect(&s, EV_DOWN, 0);
     expect(&s, EV_UP, 0);
+    send_x11(&s, XCB_BUTTON_PRESS, 3, XCB_MOD_MASK_SHIFT);
+    send_x11(&s, XCB_BUTTON_RELEASE, 3, XCB_BUTTON_MASK_3);
+    expect(&s, EV_DOWN, UI_BUTTON_RIGHT | UI_MOD_SHIFT);
+    expect(&s, EV_UP, UI_BUTTON_RIGHT);
+    send_x11(&s, XCB_BUTTON_PRESS, 2, 0);
+    assert(s.head == s.tail);
 
     ptr_motion(&s, NULL, 0, 0, 0);
     expect(&s, EV_MOVE, 0);
@@ -2429,6 +2435,11 @@ int main(void) {
     expect(&s, EV_BLUR, 0);
     expect(&s, EV_DOWN, 0);
     expect(&s, EV_UP, 0);
+    ptr_button(&s, NULL, 0, 0, 0x111, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(!s.ptr_down);
+    ptr_button(&s, NULL, 0, 0, 0x111, WL_POINTER_BUTTON_STATE_RELEASED);
+    expect(&s, EV_DOWN, UI_BUTTON_RIGHT);
+    expect(&s, EV_UP, UI_BUTTON_RIGHT);
     xkb_state_unref(s.xkb_st);
     xkb_keymap_unref(s.xkb_map);
     xkb_context_unref(s.xkb_ctx);

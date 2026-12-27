@@ -577,6 +577,7 @@ test "macOS native host source contracts, shared ui_host_table wiring, and zero 
             "tl_live_poll.in_callback", "dispatch_live_modal_event(",
             "bool appkit_resize_tx = s->in_live_resize || s->in_set_frame_size;",
             "setContentMinSize:NSMakeSize(mw, mh)", "- (void)mouseDown:(NSEvent *)e",
+            "- (void)rightMouseDown:(NSEvent *)e", "- (void)rightMouseUp:(NSEvent *)e",
             "initWithIdentifier:@\"blood.unified\"",
             "toolbar.showsBaselineSeparator = NO;",
             "toolbar.displayMode = NSToolbarDisplayModeIconOnly;",
