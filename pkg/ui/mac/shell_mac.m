@@ -1493,14 +1493,13 @@ static void push_right_button(MacShell *s, NSView *view, NSEvent *e, uint32_t ki
 }
 
 // AppKit sends these only for clicks inside the view, and pairs every release with its press.
+// They end here: further up the responder chain GNUstep opens the application's menu.
 - (void)rightMouseDown:(NSEvent *)e {
     [self pushRightButton:e kind:UI_INBOX_EV_DOWN];
-    [super rightMouseDown:e];
 }
 
 - (void)rightMouseUp:(NSEvent *)e {
     [self pushRightButton:e kind:UI_INBOX_EV_UP];
-    [super rightMouseUp:e];
 }
 
 - (void)updateTrackingAreas {
