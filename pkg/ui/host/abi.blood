@@ -715,7 +715,7 @@ priv fn host_abi_c_protos() -> str {
     let out: str = ""
     for line in std.text.lines(ui.C_for_WindowHost()) {
         if !line.starts_with("extern ") { continue }
-        if line == "extern void blood_ui_live_relayout_cb(void);" { continue }
+        if line == "extern void blood_ui_live_relayout_cb(void);" || line.contains("blood_ui_wait_pair(") { continue } // Linux only
         let s: str = std.text.replace(line, "blood_cfn_t on_live", "UiLiveEventFn on_live")
         out.push(std.text.replace(s, ", size_t ", ", uint64_t "))
         out.push("\n")

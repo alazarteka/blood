@@ -1112,7 +1112,7 @@ test "ui_host_abi_gen.h matches @derive(abi.C) byte-for-byte and all 62 WindowHo
     assert !raw_svc.contains("set_external_texture") && !raw_svc.contains("blood_mac_")
     assert !raw_svc.contains("nswindow") && !raw_svc.contains("post_pass")
     let raw_syms = extract_extern_blood_ui_syms(raw_svc)
-    assert raw_syms.len() == 63u64
+    assert raw_syms.len() == if std.os.linux() { 64u64 } else { 63u64 }
     let derived_header: str = ui.host_abi_c_header()
     let gen_syms = extract_extern_blood_ui_syms(derived_header)
     assert gen_syms.len() == 62u64

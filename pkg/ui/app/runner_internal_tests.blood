@@ -498,10 +498,10 @@ test "advance_route enforces ClosePolicy, QuitPolicy, seq routing, FD wakes, and
         r.sh.clear()
         r.reconcile_wakes()
         assert !r.degraded_fd
-        // Two windows still open (Aux and Third): multi-window cap is ACTIVE_WAIT_MS.
+        // Two windows still open (Aux and Third): one shared wait on Linux, otherwise capped at ACTIVE_WAIT_MS.
         r.live[0u64].session.dirty = false; r.live[0u64].session.scene.pending = .Idle; r.live[0u64].session.scene.staged = false
         r.live[1u64].session.dirty = false; r.live[1u64].session.scene.pending = .Idle; r.live[1u64].session.scene.staged = false
-        assert compute_wait_ms(r) == ui.app.ACTIVE_WAIT_MS
+        assert compute_wait_ms(r) == if std.os.linux() { r.idle_wait_ms } else { ui.app.ACTIVE_WAIT_MS }
         assert close_live_slot(mut r, 1u64)
         // One idle window left: full single-window idle sleep applies.
         assert compute_wait_ms(r) == ui.app.DEFAULT_IDLE_WAIT_MS
@@ -718,14 +718,14 @@ test "R1 regressions: unwind restoration, reactive resize, wait clock, reveal, d
         diff_window_props(mut r.live[1u64], pb.view_of(), p1, true, false)
         assert r.live[1u64].pending_reveal && !(r.live[1u64].host_vis is .Visible) && r.live[1u64].session.dirty
 
-        // 7c. Multi-window wait caps custom huge idle_wait_ms to ACTIVE_WAIT_MS.
+        // 7c. Multi-window wait caps custom huge idle_wait_ms to ACTIVE_WAIT_MS, except where a pair shares one wait.
         r.sh.clear()
         r.reconcile_wakes()
         r.live[0u64].session.dirty = false; r.live[0u64].session.scene.pending = .Idle; r.live[0u64].session.scene.staged = false
         r.live[0u64].session.scene.later.clear()
         r.live[1u64].session.dirty = false; r.live[1u64].session.scene.pending = .Idle; r.live[1u64].session.scene.staged = false
         r.set_idle_wait_ms(5_000u64)
-        assert compute_wait_ms(r) == ui.app.ACTIVE_WAIT_MS
+        assert compute_wait_ms(r) == if std.os.linux() { 5_000u64 } else { ui.app.ACTIVE_WAIT_MS }
 
         // 7d. FloatingPanel min.h expanding past unchanged size.h updates viewport against prev snapshot.
         let pm0 = ui.app.WindowSpec {
