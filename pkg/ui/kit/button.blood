@@ -136,7 +136,7 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: ButtonStyle,
         pad: m.pad
         focus_for: id
     })
-    v.button_box(key, label, w, .Fixed { pt: m.h }, st, move msg)
+    action(mut v, key, label, ActionStyle { w, h: .Fixed { pt: m.h }, style: st }, move msg)
 }
 
 @inline(always)

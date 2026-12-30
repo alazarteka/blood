@@ -45,6 +45,7 @@
 #include "../ui_shell_core.h"
 #include "../ui_ime.h"
 #include "../ui_inbox.h"
+#include "ime_tail.h"
 
 #define INBOX_CAP 256
 #define BENCH_MAX 512
@@ -214,6 +215,7 @@ typedef struct MacShell {
     bool               ime_in_key;
     bool               ime_had_preedit;
     bool               ime_key_repeat;
+    UiImeTail          ime_tail;
 
     // Headless telemetry: frames by kind, and Metal submit samples (microseconds).
     uint32_t           paint_n;
@@ -1154,6 +1156,7 @@ typedef struct ImePreeditSnap {
 static void snapshot_ime_preedit(MacShell *s, ImePreeditSnap *out) {
     pthread_mutex_lock(&s->mu);
     out->cursor = s->ime_cursor;
+    if (s->ime_tail.live) out->cursor.sel_start = out->cursor.sel_end = s->ime_tail.end;
     const uint8_t *src = (const uint8_t *)ui_ime_buf_data(&s->ime_preedit);
     if (!ui_ime_buf_set(&out->buf, src, (size_t)s->ime_preedit.len)) {
         ui_ime_buf_clear(&out->buf);
@@ -1216,6 +1219,14 @@ static bool ime_encode_nsstring(NSString *str, uint8_t *stack, size_t stack_cap,
     *out_bytes = buf;
     *out_heap = buf;
     return true;
+}
+
+// Backspace presses for the range that an input method replaces. The caller holds s->mu.
+static void ime_replace_locked(MacShell *s, NSRange range, uint64_t ts) {
+    if (range.location == NSNotFound || inbox_free_locked(s) < UI_IME_TAIL_CAP + 2u) return;
+    for (uint32_t n = ui_ime_tail_replace(&s->ime_tail, range.location, range.length, ts); n > 0u; n--) {
+        inbox_push_locked(s, (HostEvent){ .kind = 7u, .a = 127, .b = 51, .t_ns = ts });
+    }
 }
 
 static NSString *plain_string_from_ime(id string) {
@@ -1572,9 +1583,9 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     [self pushNonPanelMouseDown:e button:UI_BUTTON_LEFT];
     [super mouseDown:e];
 }
+// The press ends here: further up the responder chain GNUstep opens the application's menu.
 - (void)rightMouseDown:(NSEvent *)e {
     [self pushNonPanelMouseDown:e button:UI_BUTTON_RIGHT];
-    [super rightMouseDown:e];
 }
 - (void)otherMouseDown:(NSEvent *)e {
     if (e.buttonNumber == 2) [self pushNonPanelMouseDown:e button:UI_BUTTON_MIDDLE];
@@ -1758,7 +1769,6 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
 
 // --- NSTextInputClient (CJK / dead-key IME; queries read committed s->ime_cursor snapshot) ---
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
-    (void)replacementRange;
     BORROW_SHELL(s, self.shellHandle);
     if (!s) return;
     NSString *str = plain_string_from_ime(string);
@@ -1774,12 +1784,16 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     }
     uint64_t ts = shell_now_ns(s);
     uint32_t scalar = first_scalar(str);
+    unichar units[UI_IME_TAIL_CAP];
+    uint32_t unit_count = (uint32_t)MIN(str.length, (NSUInteger)UI_IME_TAIL_CAP);
+    [str getCharacters:units range:NSMakeRange(str.length - unit_count, unit_count)];
     pthread_mutex_lock(&s->mu);
     bool pushed = false;
     bool accepted = false;
     bool had_preedit = s->ime_preedit.len > 0u;
     bool composed = had_preedit || s->ime_had_preedit;
     bool repeat = s->ime_in_key && s->ime_key_repeat && !composed;
+    if (!had_preedit) ime_replace_locked(s, replacementRange, ts);
     if (raw_len > 0u) {
         uint32_t queued = ui_ime_commit_queue_push(&s->ime_commits, utf8, raw_len);
         if (queued > 0u) {
@@ -1817,6 +1831,12 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
                     }
                     s->ime_had_preedit = false;
                     s->ime_key_repeat = false;
+                    if (s->ime_cursor.active != 0u) {
+                        uint32_t before = (uint32_t)str.length - unit_count;
+                        uint32_t caret = ui_ime_tail_caret(&s->ime_tail, s->ime_cursor.sel_start) + before;
+                        if (before > 0u) ui_ime_tail_reset(&s->ime_tail);
+                        ui_ime_tail_insert(&s->ime_tail, caret, units, unit_count, ts);
+                    }
                 } else {
                     ui_ime_commit_queue_unpush(&s->ime_commits);
                 }
@@ -1858,7 +1878,6 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
 }
 
 - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
-    (void)replacementRange;
     BORROW_SHELL(s, self.shellHandle);
     if (!s) return;
     NSString *str = plain_string_from_ime(string);
@@ -1885,6 +1904,7 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     }
     uint64_t ts = shell_now_ns(s);
     pthread_mutex_lock(&s->mu);
+    if (s->ime_preedit.len == 0u) ime_replace_locked(s, replacementRange, ts);
     if (!ui_ime_buf_set(&s->ime_preedit, utf8, raw_len)) {
         s->ime_handled_key = false;
         pthread_mutex_unlock(&s->mu);
@@ -1994,7 +2014,14 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     snapshot_ime_preedit(s, &snap);
     if (snap.buf.len == 0u) {
         ui_ime_buf_free(&snap.buf);
-        return nil;
+        pthread_mutex_lock(&s->mu);
+        UiImeTail tail = s->ime_tail;
+        pthread_mutex_unlock(&s->mu);
+        NSRange known = NSIntersectionRange(range, NSMakeRange(tail.end - tail.len, tail.len));
+        if (known.length == 0u) return nil;
+        if (actualRange) *actualRange = known;
+        return [[NSAttributedString alloc] initWithString:
+            [NSString stringWithCharacters:tail.text + (known.location - (tail.end - tail.len)) length:known.length]];
     }
     const uint8_t *bytes = (const uint8_t *)ui_ime_buf_data(&snap.buf);
     NSUInteger anchor = snap.cursor.active ? (NSUInteger)snap.cursor.sel_start : 0u;
@@ -3595,6 +3622,13 @@ static uint64_t blood_ui_poll_impl(
                             }
                         }
                     } else if (is_btn_down) {
+                        if (t == NSEventTypeLeftMouseDown) {
+                            pthread_mutex_lock(&dst->mu);
+                            bool typed = dst->ime_tail.live;
+                            ui_ime_tail_reset(&dst->ime_tail);
+                            pthread_mutex_unlock(&dst->mu);
+                            if (typed) [dst->metal_view.inputContext discardMarkedText];
+                        }
                         uint32_t btn = (t == NSEventTypeLeftMouseDown) ? UI_BUTTON_LEFT
                             : (t == NSEventTypeRightMouseDown ? UI_BUTTON_RIGHT : UI_BUTTON_MIDDLE);
                         uint8_t *owner_ptr = (btn == UI_BUTTON_LEFT) ? &dst->left_drag_owner
@@ -3728,6 +3762,26 @@ static uint64_t blood_ui_poll_impl(
                                 .t_ns = ts,
                             });
                         }
+                    } else if ((t == NSEventTypeMagnify || t == NSEventTypeSmartMagnify)
+                        && !(has_sibling && hosted_sibling_for_view(dst, shell_hit_view(dst, e.locationInWindow)))) {
+                        // As in browsers a pinch is a wheel with Control held. Two fingers tapped twice add Option and Shift.
+                        if (dst->metal_view) {
+                            dst->pointer_on_sibling = false;
+                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+                            inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                        }
+                        bool smart = t == NSEventTypeSmartMagnify;
+                        // Use 220 precise scroll points per natural-log unit of magnification.
+                        double by = smart ? 1.0 : 220.0 * log(fmax(0.1, 1.0 + e.magnification));
+                        int32_t turn = (int32_t)lround(by * 16.0);
+                        if (turn != 0) {
+                            inbox_push(dst, (HostEvent){
+                                .kind = 6u,
+                                .mods = UI_MOD_CTRL | (smart ? UI_MOD_OPT | UI_MOD_SHIFT : 0u) | UI_WHEEL_PRECISE,
+                                .b = turn,
+                                .t_ns = ts,
+                            });
+                        }
                     } else if (t == NSEventTypeKeyDown && shell_key_goes_to_sibling(dst, has_sibling, overlay_active)) {
                         bool pass_close = dst->tabbed;
                         bool is_key = (e.window == [NSApp keyWindow]);
@@ -3772,9 +3826,12 @@ static uint64_t blood_ui_poll_impl(
                         bool by_ime = false;
                         if (dst && !by_menu && !is_edit && dst->metal_view) {
                             pthread_mutex_lock(&dst->mu);
+                            ui_ime_tail_settle(&dst->ime_tail, dst->ime_cursor.sel_start, ts);
+                            // Text that the input method can still change needs its Backspace, Space and Enter.
                             bool ime_on = key_tries_ime(
                                 mods, named, dst->ime_cursor.active != 0u,
-                                dst->ime_preedit.len > 0u);
+                                dst->ime_preedit.len > 0u
+                                    || ((mods & UI_MOD_CTRL) == 0u && ui_ime_tail_open(&dst->ime_tail)));
                             // Default to true so candidate-panel navigation keys consumed silently by
                             // the IME without calling insertText:/setMarkedText:/doCommandBySelector:
                             // never leak through to the app; doCommandBySelector: clears it to false.
@@ -3803,6 +3860,11 @@ static uint64_t blood_ui_poll_impl(
                                 }
                             }
                         }
+                        if (dst && !by_menu && !by_ime) {
+                            pthread_mutex_lock(&dst->mu);
+                            ui_ime_tail_key(&dst->ime_tail, named == 127 && mods == 0u, ts);
+                            pthread_mutex_unlock(&dst->mu);
+                        }
                         if (!dst || by_menu || by_ime) {
                             // closed during dispatch, or handled by its menu item or NSTextInputClient IME
                         } else if (is_edit) {
@@ -3817,6 +3879,11 @@ static uint64_t blood_ui_poll_impl(
                             // Cmd+Shift+] is ']' and Option+E is 'e' (active IME Option input ran above).
                             NSString *base = [e charactersByApplyingModifiers:0];
                             uint32_t ch = first_scalar(base.length ? base : e.charactersIgnoringModifiers);
+                            // Under a Korean or Cyrillic layout, Cmd names the Latin letter of the key.
+                            if (ch >= 128u && (mods & 1u) != 0) {
+                                uint32_t latin = first_scalar([e charactersByApplyingModifiers:NSEventModifierFlagCommand]);
+                                if (latin >= 32u && latin < 127u) ch = latin;
+                            }
                             if (ch >= 'A' && ch <= 'Z') ch += 32u;
                             if (ch >= 32u && ch < 0xF700u) inbox_push(dst, (HostEvent){ .kind = 7u, .mods = key_mods, .a = (int32_t)ch, .b = hw_kc, .t_ns = ts });
                         } else {
@@ -5023,7 +5090,9 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
     pthread_mutex_lock(&s->mu);
     deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
     s->ime_cursor = next;
+    if (next.active != 0u) ui_ime_tail_moved(&s->ime_tail, next.sel_start);
     if (next.active == 0u) {
+        ui_ime_tail_reset(&s->ime_tail);
         ui_ime_buf_clear(&s->ime_preedit);
         s->ime_preedit_sel_start = 0u;
         s->ime_preedit_sel_end = 0u;
@@ -5774,6 +5843,7 @@ uint64_t blood_ui_adopt(uint64_t host) {
     s->middle_drag_owner = 0u;
     s->pointer_on_sibling = false;
     s->ime_cursor = (UiImeCursor){ 0 };
+    ui_ime_tail_reset(&s->ime_tail);
     ui_ime_buf_free(&s->ime_preedit);
     s->ime_preedit_sel_start = 0u;
     s->ime_preedit_sel_end = 0u;

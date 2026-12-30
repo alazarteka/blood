@@ -2,6 +2,7 @@
 /// `ui.WindowHost`. Accepts plain closures or bare named functions with no `impl ui.App` required.
 Package {
     name: "ui.app"
+    entry: "ui.app.guide.main"
     caps: []
     deps: [
         Dep { name: "ui", allow_ffi: true },

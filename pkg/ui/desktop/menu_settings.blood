@@ -1,0 +1,146 @@
+/// BloodSettingsWindow supplies the native window lifecycle. Subclasses
+/// supply the form, save policy and reset action.
+namespace ui.desktop
+
+priv fn menu_bool_signature(argument: bool) -> std.ffi.CStr {
+    // BOOL is signed char on Intel Macs, unsigned char on GNUstep.
+    if !std.os.macos() { return if argument { c"C@:@" } else { c"C@:" } }
+    if std.os.host_cpu() is .X86_64 { return if argument { c"c@:@" } else { c"c@:" } }
+    if argument { c"B@:@" } else { c"B@:" }
+}
+
+priv fn menu_register_settings() -> bool needs { MenuBar } {
+    if menu_class(c"BloodSettingsWindow") != 0 { return true }
+    let cls = MenuBar.subclass(menu_symbol(c"objc_allocateClassPair"), menu_class(c"NSWindow"), c"BloodSettingsWindow", 0)
+    if cls == 0 { return false }
+    let meta = MenuBar.meta(menu_symbol(c"object_getClass"), cls)
+    let delegate = MenuBar.named(menu_symbol(c"objc_getProtocol"), c"NSWindowDelegate")
+    if delegate != 0 { let _ = MenuBar.protocol(menu_symbol(c"class_addProtocol"), cls, delegate) }
+    let init = if std.os.macos() { c"@@:{CGSize=dd}@" } else { c"@@:{_NSSize=dd}@" }
+    if !menu_method(meta, c"currentSettings", MenuBar.current_fn().raw(), c"@@:")
+        || !menu_method(cls, c"initWithSettingsSize:title:", MenuBar.init_fn().raw(), init)
+        || !menu_method(cls, c"showSettings", MenuBar.show_fn().raw(), c"v@:")
+        || !menu_method(cls, c"windowWillClose:", MenuBar.closing_fn().raw(), c"v@:@")
+        || !menu_method(cls, c"canSaveSettings", MenuBar.allowed_fn().raw(), menu_bool_signature(false))
+        || !menu_method(cls, c"saveSettings:", MenuBar.save_fn().raw(), c"v@:@")
+        || !menu_method(cls, c"resetSettings", MenuBar.reset_fn().raw(), c"v@:")
+        || !menu_method(cls, c"cancelOperation:", MenuBar.cancel_fn().raw(), c"v@:@")
+        || !menu_method(cls, c"performKeyEquivalent:", MenuBar.key_fn().raw(), menu_bool_signature(true)) {
+        MenuBar.register(menu_symbol(c"objc_disposeClassPair"), cls)
+        return false
+    }
+    MenuBar.register(menu_symbol(c"objc_registerClassPair"), cls)
+    true
+}
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_settings_current")
+priv fn current_settings(cls: u64, _cmd: u64) -> u64 {
+    provide { std.Unsafe } { provide { MenuBar } {
+        let active = menu_saved(menu_app(), c"bloodActiveSettings")
+        if menu_test(active, c"isKindOfClass:", cls) { active } else { 0 }
+    } }
+}
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_settings_init")
+priv fn init_settings(window: u64, _cmd: u64, move size: MenuSize, title: u64) -> u64 {
+    provide { std.Unsafe } { provide { MenuBar } {
+        let method = menu_selector(c"initWithContentRect:styleMask:backing:defer:")
+        let inherited = MenuBar.implementation(menu_symbol(c"class_getMethodImplementation"), menu_class(c"NSWindow"), method)
+        let rect = MenuRect { x: 0.0, y: 0.0, width: size.width, height: size.height }
+        // Titled and closable, with buffered backing.
+        let w = MenuBar.init_window(inherited, window, method, rect, 3, 2, 0)
+        if w != 0 {
+            menu_put(w, c"setTitle:", title)
+            MenuBar.toggle(menu_send(), w, menu_selector(c"setReleasedWhenClosed:"), 0)
+            menu_put(w, c"setDelegate:", w)
+            if std.os.macos() { MenuBar.toggle(menu_send(), w, menu_selector(c"setRestorable:"), 0) }
+        }
+        w
+    } }
+}
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_settings_show")
+priv fn show_settings(window: u64, _cmd: u64) {
+    provide { std.Unsafe } { provide { MenuBar } {
+        let app = menu_app()
+        let active = menu_saved(app, c"bloodActiveSettings")
+        if active != 0 && active != window { menu_put(active, c"makeKeyAndOrderFront:", 0); return }
+        menu_keep(app, c"bloodActiveSettings", window)
+        let key = menu_get(app, c"keyWindow")
+        if key != 0 && key != window {
+            // Keep only an identity token. The opening window can close
+            // while Settings is visible, and a later window may reuse its ID.
+            let token = menu_get(menu_get(menu_class(c"NSObject"), c"new"), c"autorelease")
+            menu_keep(key, c"bloodOpenedSettings", token)
+            menu_keep(window, c"bloodSettingsOpener", token)
+        }
+        if !menu_flag(window, c"isVisible") { menu_call(window, c"center") }
+        menu_put(window, c"makeKeyAndOrderFront:", 0)
+    } }
+}
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_settings_closing")
+priv fn closing_settings(window: u64, _cmd: u64, _notice: u64) {
+    provide { std.Unsafe } { provide { MenuBar } {
+        // Keep the delegate alive to the end of this AppKit event.
+        let _ = menu_get(menu_get(window, c"retain"), c"autorelease")
+        let _ = menu_test(window, c"makeFirstResponder:", 0)
+        menu_call(window, c"resetSettings")
+        let app = menu_app()
+        let key = menu_get(app, c"keyWindow")
+        let token = menu_saved(window, c"bloodSettingsOpener")
+        if token != 0 {
+            let windows = menu_get(app, c"windows")
+            for i in 0..menu_get(windows, c"count") {
+                let opener = menu_one(windows, c"objectAtIndex:", i)
+                if menu_saved(opener, c"bloodOpenedSettings") != token { continue }
+                menu_keep(opener, c"bloodOpenedSettings", 0)
+                if (key == 0 || key == window) && menu_flag(opener, c"isVisible") { menu_call(opener, c"makeKeyWindow") }
+                break
+            }
+        }
+        menu_keep(window, c"bloodSettingsOpener", 0)
+        if menu_saved(app, c"bloodActiveSettings") == window { menu_keep(app, c"bloodActiveSettings", 0) }
+    } }
+}
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_settings_allowed")
+priv fn settings_allowed(_window: u64, _cmd: u64) -> u8 { 0 }
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_settings_save")
+priv fn settings_save(_window: u64, _cmd: u64, _sender: u64) {}
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_settings_reset")
+priv fn settings_reset(_window: u64, _cmd: u64) {}
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_settings_cancel")
+priv fn settings_cancel(window: u64, _cmd: u64, sender: u64) {
+    provide { std.Unsafe } { provide { MenuBar } { menu_put(window, c"performClose:", sender) } }
+}
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_settings_key")
+priv fn settings_key(window: u64, cmd: u64, event: u64) -> u8 {
+    provide { std.Unsafe } { provide { MenuBar } {
+        // Command alone, ignoring caps lock. Leave Edit and field-editor
+        // shortcuts to NSWindow, even when called on a subclass.
+        if menu_get(event, c"modifierFlags") & 0x1e0000 == 0x100000 {
+            let key = menu_get(menu_get(event, c"charactersIgnoringModifiers"), c"lowercaseString")
+            if menu_test(key, c"isEqualToString:", menu_string("w")) { menu_put(window, c"performClose:", 0); return 1 }
+            if menu_test(key, c"isEqualToString:", menu_string("s")) {
+                if menu_flag(window, c"canSaveSettings") { menu_put(window, c"saveSettings:", 0) }
+                return 1
+            }
+        }
+        let inherited = MenuBar.implementation(menu_symbol(c"class_getMethodImplementation"), menu_class(c"NSWindow"), cmd)
+        MenuBar.test_value(inherited, window, cmd, event)
+    } }
+}

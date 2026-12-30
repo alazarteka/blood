@@ -1,0 +1,306 @@
+/// A gallery case is a sequence of real inputs and the user-visible outcome of each one.
+namespace ui.gallery
+
+priv const WIDTH: f32 = 520.0
+priv const HEIGHT: f32 = 466.0
+priv const STYLES: [str; 3] = ["Body", "Heading", "Caption"]
+
+priv struct Check {
+    priv input: ui.Input
+    priv highlighted: Option<u32> = .Some(0)
+    priv query: str = ""
+    priv applied: u32 = 0
+    priv edits: u64 = 0
+    priv focused: bool = true
+}
+
+priv struct Example {
+    priv name: str
+    priv title: str
+    priv hint: str
+    priv checks: Vec<Check>
+}
+
+priv fn examples() -> Vec<Example> {
+    let cmd = ui.Mods { cmd: true }
+    [
+        Example {
+            name: "picker-navigation", title: "Arrows"
+            hint: "Press ↓ ↓ ↑ and Return to apply Heading."
+            checks: [
+                Check { input: .Key { key: .Down }, highlighted: .Some(1) },
+                Check { input: .Key { key: .Down }, highlighted: .Some(2) },
+                Check { input: .Key { key: .Up }, highlighted: .Some(1) },
+                Check { input: .Key { key: .Enter }, highlighted: .Some(1), applied: 1, edits: 1 },
+            ]
+        },
+        Example {
+            name: "picker-filter", title: "Filter"
+            hint: "Type cap and press Return to apply Caption."
+            checks: [
+                Check { input: .Commit { text: "cap" }, query: "cap", highlighted: .Some(2) },
+                Check { input: .Key { key: .Enter }, highlighted: .Some(2), applied: 2, edits: 1 },
+            ]
+        },
+        Example {
+            name: "picker-empty", title: "No match"
+            hint: "Type xyz. Return leaves the document untouched."
+            checks: [
+                Check { input: .Commit { text: "xyz" }, query: "xyz", highlighted: .None },
+                Check { input: .Key { key: .Down }, query: "xyz", highlighted: .None },
+                Check { input: .Key { key: .Enter }, query: "xyz", highlighted: .None },
+            ]
+        },
+        Example {
+            name: "picker-undo", title: "Undo"
+            hint: "Undo edits text until Escape moves focus out."
+            checks: [
+                Check { input: .Key { key: .Up }, highlighted: .Some(2) },
+                Check { input: .Key { key: .Enter }, highlighted: .Some(2), applied: 2, edits: 1 },
+                Check { input: .Key { key: .Char { ch: 'z' }, mods: cmd }, highlighted: .Some(2), applied: 2, edits: 1 },
+                Check { input: .Commit { text: "café" }, query: "café", highlighted: .None, applied: 2, edits: 1 },
+                Check { input: .Key { key: .Char { ch: 'z' }, mods: cmd }, applied: 2, edits: 1 },
+                Check { input: .Key { key: .Escape }, applied: 2, edits: 1, focused: false },
+                Check { input: .Key { key: .Char { ch: 'z' }, mods: cmd }, focused: false },
+            ]
+        },
+    ]
+}
+
+priv struct Picker {
+    priv query: str = ""
+    priv menu: ui.kit.MenuState = ui.kit.MenuState { open: true, highlighted: .Some(0) }
+    priv applied: u32 = 0
+    priv history: Vec<u32> = []
+}
+
+@derive(Copy)
+priv enum Status { Ready, Running, Passed, Failed(u64) }
+
+priv struct State {
+    priv catalogue: Vec<Example>
+    priv theme: ui.tokens.Theme = .Light
+    priv example: u64 = 0
+    priv generation: u64 = 0
+    priv picker: Picker = Picker {}
+    priv status: Status = .Ready
+}
+
+priv enum Msg {
+    Open(u64, Status)
+    Appearance
+    Edit(str)
+    Previous
+    Next
+    Submit
+    Choose(u32)
+    Leave
+    Undo
+}
+
+priv fn rows(query: str) -> Vec<ui.kit.MenuEntry> {
+    let needle = std.text.lower(query)
+    let items: Vec<ui.kit.MenuEntry> = []
+    for name in STYLES {
+        items.push(.Action { id: name.clone(), label: name.clone(), disabled: !std.text.lower(name).contains(needle) })
+    }
+    move items
+}
+
+priv fn stage(generation: u64) -> ui.Id { ui.key("gallery").child("sample-$generation") }
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let dark = s.theme is .Dark
+    let palette = if dark { ui.Theme.dark() } else { ui.Theme.light() }
+    let title = v.style(ui.Style { font: ui.Font.sized(21.0, ui.FACE_SEMIBOLD), color: .Some(palette.text) })
+    let small = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(palette.muted) })
+    let compact = ui.kit.ButtonStyle { size: .Sm }
+    let p = s.picker
+    let screen = v.style(ui.Style { bg: .Some(palette.bg), pad: ui.Insets.all(22.0) })
+    v.col("gallery", ui.Box { h: .Fill, style: screen, gap: 13.0 }) { mut v =>
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
+        v.row("title", ui.Box { align: .Center }) { mut v =>
+            v.text("name", "Picker", title)
+            v.spacer("space", .Fixed(10.0), .Hug)
+            ui.kit.badge(mut v, "component", "ui.kit", .Neutral, s.theme)
+            v.space()
+            ui.kit.button(mut v, "theme", if dark { "Light mode" } else { "Dark mode" }, compact, s.theme, .Appearance)
+        }
+        v.row("examples", ui.Box { gap: 6.0 }) { mut v =>
+            for i in 0..s.catalogue.len() {
+                let selected = s.example == i
+                let style = ui.kit.ButtonStyle { kind: if selected { .Secondary } else { .Ghost }, ..compact }
+                ui.kit.button(mut v, s.catalogue[i].name, s.catalogue[i].title, style, s.theme, .Open(i, .Ready))
+                v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+        v.text("hint", s.catalogue[s.example].hint, small)
+        ui.kit.card(mut v, "sample-${s.generation}", 16.0, 8.0, 10.0, s.theme) { mut v =>
+            v.text("label", "Paragraph style", small)
+            ui.kit.picker_field(mut v, "query", "Find a style", p.query, ui.FieldSpec {}, s.theme,
+                ui.kit.PickerKeys { previous: .Previous, next: .Next, submit: .Submit }, |move t| .Edit(move t))
+            v.on_key(.Escape, ui.Mods {}, .Leave)
+            let items = rows(p.query)
+            for i in 0..items.len() {
+                if !items[i].is_selectable() { continue }
+                let selected = p.menu.highlighted == .Some(i.to_u32())
+                let style = ui.kit.ButtonStyle { kind: if selected { .Primary } else { .Ghost }, fill: true }
+                ui.kit.button(mut v, STYLES[i], STYLES[i], style, s.theme, .Choose(i.to_u32()))
+                v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+            if p.menu.highlighted is .None { v.text("empty", "No matches. Clear the query to see all styles.", small) }
+        }
+        v.space()
+        v.row("document", ui.Box { gap: 8.0, h: .Fixed(26.0), align: .Center }) { mut v =>
+            v.text("label", "Applied style", small)
+            ui.kit.badge(mut v, "style", STYLES[p.applied.to_u64()], .Neutral, s.theme)
+            v.space()
+            if !p.history.is_empty() { ui.kit.button(mut v, "undo", "Undo style", compact, s.theme, .Undo) }
+        }
+        v.row("controls", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            match s.status {
+                .Ready | .Running => v.text("status", "Try it or run the check", small)
+                .Passed => v.text("status", "Check passed", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(palette.text) }))
+                .Failed(step) => v.text("status", "Failed at step $step", small)
+            }
+            v.space()
+            ui.kit.button(mut v, "reset", "Reset", compact, s.theme, .Open(s.example, .Ready))
+            ui.kit.button(mut v, "replay", "Run check", ui.kit.ButtonStyle { kind: .Primary, ..compact }, s.theme, .Open(s.example, .Running))
+        }
+    }
+}
+
+priv fn apply(mut p: Picker, index: u32) {
+    p.history.push(p.applied)
+    p.applied = index
+    p.query = ""
+    p.menu.highlighted = .Some(index)
+}
+
+priv fn on(mut s: State, move msg: Msg, move commands: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.status = .Ready
+    match move msg {
+        .Open(index, status) => {
+            s.status = status
+            s.example = index
+            s.generation += 1
+            s.picker = Picker {}
+            commands.focus(stage(s.generation).child("query"))
+        }
+        .Appearance => s.theme = if s.theme is .Dark { .Light } else { .Dark }
+        .Edit(value) => {
+            s.picker.query = move value
+            let items = rows(s.picker.query)
+            let _ = s.picker.menu.move_first(items.view_of())
+        }
+        .Previous => {
+            let items = rows(s.picker.query)
+            let _ = s.picker.menu.move_prev(items.view_of())
+        }
+        .Next => {
+            let items = rows(s.picker.query)
+            let _ = s.picker.menu.move_next(items.view_of())
+        }
+        .Submit => {
+            let items = rows(s.picker.query)
+            if s.picker.menu.select_highlighted(items.view_of()) is .Some(i) { apply(mut s.picker, i) }
+        }
+        .Choose(i) => apply(mut s.picker, i)
+        .Leave => commands.focus(ui.Id.none())
+        .Undo => s.picker.applied = s.picker.history.pop() ?? s.picker.applied
+    }
+    move commands
+}
+
+priv fn replay<S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut s: State, mut sh: S) {
+    let checks = s.catalogue[s.example].checks.clone()
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, draw)
+    let field = stage(s.generation).child("query")
+    for i in 0..checks.len() {
+        let check = checks[i]
+        let tape = ui.Tape { steps: [check.input.clone()] }
+        let _ = tape.run_with(mut w, mut s, mut sh, text, draw, on)
+        let expected_focus = if check.focused { field } else { ui.Id.none() }
+        let sample = stage(s.generation)
+        let rows_ok = true
+        for j in 0..STYLES.len() {
+            let node = w.a11y.node(sample.child(STYLES[j]))
+            let visible = std.text.lower(STYLES[j]).contains(std.text.lower(check.query))
+            if visible != node.is_some() { rows_ok = false }
+            if node is .Some(item) {
+                if ((item.flags & ui.SELECTED) != 0u8) != (check.highlighted == .Some(j.to_u32())) { rows_ok = false }
+            }
+        }
+        if !rows_ok || w.focused() != expected_focus || s.picker.query != check.query
+            || s.picker.menu.highlighted != check.highlighted || s.picker.applied != check.applied
+            || s.picker.history.len() != check.edits {
+            s.status = .Failed(i + 1)
+            w.invalidate()
+            return
+        }
+    }
+    s.status = .Passed
+    w.invalidate()
+}
+
+priv fn start<S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut s: State, mut sh: S) {
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("gallery").child("controls").child("replay") }, draw, on)
+    if s.status is .Running { replay(mut w, mut s, mut sh) }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        let s = State { catalogue: examples() }
+        let sh = ui.Window.open(WIDTH, HEIGHT, "Component gallery", s.theme, .Standard {})
+        defer sh.close()
+        if !sh.is_open() { return 2 }
+        let _ = sh.set_min_size(408.0, HEIGHT)
+        let w = ui.Scene.open<Msg>(128, WIDTH, HEIGHT)
+        let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16,
+            ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+        let _ = w.step_host_with(s, mut sh, draw)
+        w.input_with(mut s, .Focus { id: stage(s.generation).child("query") }, draw, on)
+        let ticking = false
+        loop {
+            if s.status is .Running { replay(mut w, mut s, mut sh) }
+            let kind = w.step_host_with(s, mut sh, draw)
+            let active = w.wants_frame()
+            if !(kind is .Idle) || sh.has_pending_submit() || ticking != active {
+                let _ = sh.present(mut w, kind, active)
+                ticking = active
+            }
+            let dark = s.theme is .Dark
+            let open = {
+                let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 16)
+                sh.poll_inputs_with(16, mut into, mut w, mut s, ui.OutlineText {}, draw, on)
+            }
+            if !open { break }
+            if dark != (s.theme is .Dark) { let _ = sh.set_theme(s.theme) }
+        }
+        0
+    }
+}
+
+/// Replays every registered example and saves one PNG per theme in the current directory.
+pub fn capture() -> bool needs { ui.WindowHost } {
+    let catalogue = examples()
+    for theme in [ui.tokens.Theme.Light, ui.tokens.Theme.Dark] {
+        let suffix = if theme is .Dark { "dark" } else { "light" }
+        for i in 0..catalogue.len() {
+            let s = State { catalogue: catalogue.clone(), example: i, theme }
+            let w = ui.Scene.open<Msg>(128, WIDTH, HEIGHT)
+            let sh = ui.Window.open(WIDTH, HEIGHT, "Component gallery", theme, .Headless {})
+            defer sh.close()
+            if !sh.is_open() { return false }
+            start(mut w, mut s, mut sh)
+            if !(s.status is .Passed) { return false }
+            let frame = w.step_host_with(s, mut sh, draw)
+            let _ = sh.present_offscreen(mut w, frame, false)
+            if !sh.screenshot("${catalogue[i].name}-$suffix.png") { return false }
+        }
+    }
+    true
+}

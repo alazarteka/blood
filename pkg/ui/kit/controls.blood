@@ -55,17 +55,91 @@ pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, 
     }
 }
 
-/// Declares a single-line text field with standard kit chrome. Accepts bare `fn`
-/// pointers as well as inline and capturing closures.
-pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, theme: ui.tokens.Theme, send: |move ui.FieldChange| -> Msg) {
+/// Custom control geometry. Omit selection for a plain push button. Supply
+/// a spoken name when the visible label is a glyph or a truncated title.
+pub struct ActionStyle {
+    pub style: ui.StyleId = ui.StyleId.none()
+    pub w: ui.Sizing = .Hug
+    pub h: ui.Sizing = .Hug
+    pub name: str = ""
+    pub selected: Option<bool> = .None
+}
+
+priv fn describe_action<Msg>(mut v: ui.View<Msg>, name: str, selected: Option<bool>) {
+    v.describe_label(name)
+    if selected is .Some(on) { v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "") }
+}
+
+priv fn focus_style<Msg>(mut v: ui.View<Msg>, key: str, id: ui.StyleId) -> ui.StyleId {
+    let style = v.lookup_style(id)
+    if !style.focus_for.is_none() { return id }
+    v.style(style.with_focus_for(v.scope_id().child(key)))
+}
+
+/// A button with application typography and geometry. The keyboard focus ring,
+/// hit target and accessible selection belong to the same control.
+pub fn action<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: ActionStyle, move msg: Msg) {
+    let style = focus_style(mut v, key, spec.style)
+    v.button_box(key, label, spec.w, spec.h, style, move msg)
+    describe_action(mut v, spec.name, spec.selected)
+}
+
+/// Turn the current row, column or tile into one action before adding its children.
+pub fn item<Msg>(mut v: ui.View<Msg>, name: str, selected: Option<bool>, move msg: Msg) {
+    v.on_click(move msg)
+    describe_action(mut v, name, selected)
+}
+
+/// A single-line input with a string model and a caller-supplied field style.
+/// The scene owns the selection, composition and edit history.
+pub fn input<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, send: |move str| -> Msg) {
+    let style = focus_style(mut v, key, spec.style)
+    v.field(key, label, value, ui.FieldSpec { style, ..spec }, |move t| send(move t))
+}
+
+priv fn field_style<Msg>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme) -> ui.StyleId {
     let t = kit_theme(theme)
     let id = v.scope_id().child(key)
-    let st = v.style(ui.Style {
+    v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, focus_for: id
         bg: .Some(t.bg)
         color: .Some(t.text)
         border_w: 1.0
         border: .Some(t.border)
     })
+}
+
+/// Declares a single-line text field with standard kit chrome. Accepts bare `fn`
+/// pointers as well as inline and capturing closures.
+pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, theme: ui.tokens.Theme, send: |move ui.FieldChange| -> Msg) {
+    let st = field_style(mut v, key, theme)
     v.text_field(key, label, f, .{ style: st }, |move c| send(move c))
+}
+
+/// Unmodified keys owned by an editable query with an associated result list.
+pub struct PickerKeys<Msg> {
+    pub previous: Msg
+    pub next: Msg
+    pub submit: Msg
+}
+
+/// Keeps focus in the query while Up, Down and Return operate on its results.
+/// The caller owns the list, selected result, filtering and dismissal. Other keys
+/// keep the field's editing behavior. Supply a style in `spec` to replace kit chrome.
+pub fn picker_field<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: str,
+    spec: ui.FieldSpec,
+    theme: ui.tokens.Theme,
+    move keys: ui.kit.PickerKeys<Msg>,
+    send: |move str| -> Msg,
+) {
+    let style = if spec.style.is_none() { field_style(mut v, key, theme) } else { spec.style }
+    input(mut v, key, label, value, ui.FieldSpec { style, ..spec }, |move t| send(move t))
+    let ui.kit.PickerKeys { previous, next, submit } = move keys
+    v.on_key(.Up, ui.Mods {}, move previous)
+    v.on_key(.Down, ui.Mods {}, move next)
+    v.on_key(.Enter, ui.Mods {}, move submit)
 }

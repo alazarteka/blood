@@ -1491,7 +1491,11 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
     // their own queue: they can neither delay this read nor take the room its events need.
     bool read_wayland = s->kind == UI_SURFACE_WAYLAND && inbox_empty;
     if ((empty || read_wayland) && !ui_shell_core_is_closing(&s->core)) {
-        int timeout = !empty ? 0 : (wait_ms > 2000u ? 2000 : (int)wait_ms);
+        // A live X connection and a host wake pipe are both pollable.
+        // Let an idle app sleep to its next deadline. Keep the fallback
+        // bound for other backends and for shells without a wake pipe.
+        int max_wait = !is_dead && s->kind == UI_SURFACE_XCB && s->wake_fds[0] >= 0 ? 60000 : 2000;
+        int timeout = !empty ? 0 : (wait_ms > (uint64_t)max_wait ? max_wait : (int)wait_ms);
         if (drive_ticks) {
             int t = ms_until(s->next_tick_ns, now);
             if (t < timeout) timeout = t;
@@ -2428,6 +2432,49 @@ uint64_t blood_ui_toggle_fullscreen(uint64_t host) { return blood_linux_toggle_f
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     return blood_linux_post_event(host, kind, mods, a, b);
 }
+// A two-window X11 runner can wait for either connection, wake pipe or watched descriptor.
+// Leave all event consumption, ticks and key repeat to the normal poll.
+// Other backends retain Blood's existing multi-window bound.
+uint64_t blood_ui_wait_pair(uint64_t left, uint64_t right, uint64_t ms, uint64_t cap) {
+    BORROW_SHELL(a, left);
+    BORROW_SHELL(b, right);
+    if (tl_linux_in_live_cb || !a || !b || a == b ||
+        a->kind != UI_SURFACE_XCB || b->kind != UI_SURFACE_XCB) return cap;
+    LinuxShell *shells[] = {a, b};
+    struct pollfd fds[4 + UI_FD_WATCH_CAP];
+    nfds_t n = 0;
+    for (int i = 0; i < 2; ++i) {
+        LinuxShell *s = shells[i];
+        if (s->dead || !s->xcb || s->wake_fds[0] < 0 ||
+            ui_shell_core_is_closing(&s->core)) return cap;
+        // XCB may have buffered messages while waiting for a synchronous reply.
+        pump_x11(s);
+        if (xcb_connection_has_error(s->xcb)) return 0;
+        pthread_mutex_lock(&s->mu);
+        bool pending = s->head != s->tail || s->quit_pending ||
+            s->posts.head != s->posts.tail || repaint_ready_locked(s);
+        bool active = s->animating || s->live_frame_limit || s->rep_active;
+        pthread_mutex_unlock(&s->mu);
+        if (pending) return 0;
+        if (active) return cap;
+        fds[n++] = (struct pollfd){ .fd = xcb_get_file_descriptor(s->xcb), .events = POLLIN };
+        fds[n++] = (struct pollfd){ .fd = s->wake_fds[0], .events = POLLIN };
+    }
+    // Watches change only on this thread, between two waits, so the snapshot stays valid.
+    bool ready = false;
+    pthread_mutex_lock(&g_fd_mu);
+    for (uint32_t i = 0; i < UI_FD_WATCH_CAP; ++i) {
+        LinuxFdWatch *w = &g_fd_watches[i];
+        if (w->host != left && w->host != right) continue;
+        if (w->pending_ns) ready = true;
+        if (w->armed) fds[n++] = (struct pollfd){ .fd = w->fd, .events = POLLIN };
+    }
+    pthread_mutex_unlock(&g_fd_mu);
+    if (ready) return 0;
+    // Match the maximum wait in blood_linux_poll. Short deadlines win.
+    (void)poll(fds, n, ms > 60000u ? 60000 : (int)ms);
+    return 0;
+}
 uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
     if (tl_linux_in_live_cb) return 0u;
     return blood_linux_poll(host, wait_ms, ev_buf, ev_cap);
@@ -2916,6 +2963,9 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
 uint64_t blood_ui_toggle_fullscreen(uint64_t host) { return blood_linux_toggle_fullscreen(host); }
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     return blood_linux_post_event(host, kind, mods, a, b);
+}
+uint64_t blood_ui_wait_pair(uint64_t left, uint64_t right, uint64_t ms, uint64_t cap) {
+    (void)left; (void)right; (void)ms; return cap;
 }
 uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
     return blood_linux_poll(host, wait_ms, ev_buf, ev_cap);

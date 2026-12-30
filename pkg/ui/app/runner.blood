@@ -1207,7 +1207,8 @@ priv fn compute_wait_ms<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> u64 {
         r.idle_wait_ms
     }
     // Cap multi-window wait so secondary windows without a shared wake queue do not stall indefinitely.
-    if r.live.len() > 1u64 && cap > ui.app.ACTIVE_WAIT_MS {
+    let shared_wait = std.os.target() is .Linux && r.live.len() == 2u64
+    if r.live.len() > 1u64 && !shared_wait && cap > ui.app.ACTIVE_WAIT_MS {
         cap = ui.app.ACTIVE_WAIT_MS
     }
     let best = ui.Wakeup.wait_ms(r.sh.wakeup(), r.now_ns(), cap)
@@ -2094,6 +2095,10 @@ pub fn Runner.poll_and_begin_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut
     r.ev_n = 0u64
     if use_host_clock { let _ = sample_host_clock(mut r) }
     let wait_ms = compute_wait_ms(r)
+    if std.os.target() is .Linux && r.live.len() == 2u64 && wait_ms > ui.app.ACTIVE_WAIT_MS {
+        wait_ms = ui.WindowHost.wait_pair(r.live[0].sh.host_handle(), r.live[1].sh.host_handle(),
+            wait_ms, ui.app.ACTIVE_WAIT_MS)
+    }
     r.wake_now_flag = false
     let wn = r.live.len()
     if wn > 0u64 {

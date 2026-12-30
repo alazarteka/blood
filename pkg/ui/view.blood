@@ -1577,7 +1577,8 @@ fn last_scoped_node<Msg>(v: ui.View<Msg>) -> Option<u32> {
 /// an open `row`/`col`/`stack`/`grid`/`list` block before its children, immediately after that
 /// container closes (including memoized `row_rev`/`col_rev` replays), or right after a leaf such
 /// as `rect`/`text`/`icon` — making it a pointer and keyboard-focusable control without wrapping an
-/// invisible `button_box`. Calling `on_click` again on the same node replaces its message in place.
+/// invisible `button_box`. Marking that node `decorative` skips it during Tab traversal.
+/// Calling `on_click` again on the same node replaces its message in place.
 /// No-op when no node has been declared in the current `View.scope`, on a `Scroll` container, or on
 /// a text-field `Button` (which owns a field binding rather than a press message).
 pub fn View.on_click<Msg>(mut v: ui.View<Msg>, move msg: Msg) {
@@ -2079,6 +2080,7 @@ pub struct InputRequest {
 priv enum MarkKind {
     Draggable
     InputHandler
+    Decorative
     Flag(u8)
 }
 
@@ -2105,6 +2107,7 @@ priv fn has_node_mark(d: ui.engine.Decl, node: u64, kind: MarkKind) -> bool {
         let matched = match kind {
             .Draggable => d.marks[i].draggable
             .InputHandler => d.marks[i].input_mask != 0u16
+            .Decorative => d.marks[i].decorative
             .Flag(mask) => (d.marks[i].flags & mask) != 0u8
         }
         if matched { return true }
@@ -2122,6 +2125,11 @@ fn is_draggable_node(d: ui.engine.Decl, node: u64) -> bool {
 @budget(max_heap_allocs: 0)
 fn is_input_handler_node(d: ui.engine.Decl, node: u64) -> bool {
     has_node_mark(d, node, .InputHandler)
+}
+
+@budget(max_heap_allocs: 0)
+fn is_decorative_node(d: ui.engine.Decl, node: u64) -> bool {
+    has_node_mark(d, node, .Decorative)
 }
 
 /// Returns the `View.msgs` slot attached to `node` by `View.on_right_click`, if any.
@@ -3315,7 +3323,8 @@ namespace ui
 
 /// Omit the target node (open container, just-closed container, or leaf) and its paint-only
 /// subtree from accessibility hit testing and `lint_layout` pill-padding and sibling-overlap checks.
-/// Use for ornaments over a control that already owns the name and action.
+/// The marked node keeps its pointer route but is skipped by Tab and Shift+Tab.
+/// Use for ornaments over a named control or the outside-click target of a dismissible overlay.
 pub fn View.decorative<Msg>(mut v: ui.View<Msg>) {
     let .Some(node) = last_scoped_node(v) else { return }
     ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {

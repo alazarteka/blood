@@ -839,3 +839,9 @@ fn tri_fs(in: TriVOut) -> @location(0) vec4f {
     }
     return in.color * clip_cov;
 }
+
+// Opaque, untinted image with a hardware scissor. Keep the same linear sRGB sampler.
+@fragment
+fn opaque_fs(in: ImageVOut) -> @location(0) vec4<f32> {
+    return textureSampleLevel(image_tex, image_samp, in.uv, 0.0);
+}

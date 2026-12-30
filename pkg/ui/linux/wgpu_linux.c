@@ -59,6 +59,7 @@ typedef struct {
     WGPUTexture     tex;
     WGPUTextureView view;
     WGPUBindGroup   group;
+    bool            opaque;
 } Image;
 
 // Refcounted device-lost latch shared by UiGpu and async wait states (DeviceWait, MapWait) whose
@@ -105,6 +106,7 @@ struct UiGpu {
     WGPURenderPipeline  glyph_pso;
     WGPURenderPipeline  stroke_pso;
     WGPURenderPipeline  image_pso;
+    WGPURenderPipeline  opaque_pso;
     WGPUBuffer          uni_buf;
     WGPUBuffer          quad_buf;
     WGPUBuffer          glyph_buf;
@@ -540,7 +542,12 @@ static bool make_pipelines(UiGpu *g) {
     g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
     g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
     g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
-    return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
+    WGPUBlendState replace = {
+        .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_Zero },
+        .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_Zero },
+    };
+    g->opaque_pso = make_pso_with_blend(g, g->image_pl, "image_vs", "opaque_fs", replace);
+    return g->opaque_pso && g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
 }
 
 static WGPUBindGroup make_frame_group(UiGpu *g) {
@@ -994,6 +1001,7 @@ static bool fill_texture(UiGpu *g, WGPUTexture tex, const uint8_t *rgba, uint32_
 }
 
 uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
+    const uint64_t started = getenv("BLOOD_UI_GPU_TRACE") ? now_ns() : 0;
     if (!g || !g->device || is_device_lost(g) || !rgba || w == 0 || h == 0 || w > g->max_dim || h > g->max_dim) return 0;
     if ((uint64_t)w * (uint64_t)h * 4u > len) return 0;
     uint32_t slot;
@@ -1025,14 +1033,41 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
     im.group = im.view ? wgpuDeviceCreateBindGroup(g->device, &bgd) : NULL;
     pop_scopes(g, &failed);
     if (failed || !im.group || !fill_texture(g, im.tex, rgba, w, h)) { drop_image(&im); return 0; }
+    // Check alpha once per upload. Repeated draws can skip destination reads.
+    uint8_t alpha = 255;
+    for (size_t i = 3; i < (size_t)w * h * 4; i += 4) {
+        alpha &= rgba[i];
+    }
+    im.opaque = alpha == 255;
     drop_image(&g->images[slot]);
     g->images[slot] = im;
+    if (started) fprintf(stderr, "upload %u %u %llu\n", w, h, (unsigned long long)(now_ns()-started));
     return image ? image : slot + 1;
 }
 
 void ui_gpu_release_image(UiGpu *g, uint32_t image) {
     uint32_t slot = image_index(image);
     if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
+}
+
+// Use a hardware scissor only for a sharp, pixel-aligned rectangular clip.
+// Delegate fractional edges, rounded corners, tint and alpha to image_fs.
+static bool opaque_scissor(UiGpu *g, WGPURenderPassEncoder rp, const ImageInst *m) {
+    for (int k = 0; k < 4; k++) if (m->tint[k] != 1) return false;
+    blood_f32x4 c = m->clip;
+    if (m->flags & UI_FLAG_CLIP_INDEX) {
+        uint32_t index = m->flags >> 16;
+        if (index >= g->prev_clip_count) return false;
+        for (int k = 0; k < 4; k++) if (g->clips[index].radii[k] != 0) return false;
+        c = g->clips[index].rect;
+    }
+    if (g->width_pt * g->scale != g->px_w || g->height_pt * g->scale != g->px_h) return false;
+    if (!(c[2] > 0 && c[3] > 0)) return false;
+    c *= g->scale;
+    for (int k = 0; k < 4; k++) if (!(c[k] >= 0 && c[k] == floorf(c[k]))) return false;
+    if (c[0] + c[2] > g->px_w || c[1] + c[3] > g->px_h) return false;
+    wgpuRenderPassEncoderSetScissorRect(rp, (uint32_t)c[0], (uint32_t)c[1], (uint32_t)c[2], (uint32_t)c[3]);
+    return true;
 }
 
 // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
@@ -1049,7 +1084,14 @@ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
         uint32_t slot = image_index(img);
         if (slot != UINT32_MAX && g->images[slot].group) {
             wgpuRenderPassEncoderSetBindGroup(rp, 1, g->images[slot].group, 0, NULL);
+            bool opaque = j == i + 1 && g->images[slot].opaque && opaque_scissor(g, rp, &g->imgs[i]);
+            if (getenv("BLOOD_UI_GPU_TRACE")) fprintf(stderr, "opaque %d\n", (int)opaque);
+            if (opaque) wgpuRenderPassEncoderSetPipeline(rp, g->opaque_pso);
             wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+            if (opaque) {
+                wgpuRenderPassEncoderSetScissorRect(rp, 0, 0, g->px_w, g->px_h);
+                wgpuRenderPassEncoderSetPipeline(rp, g->image_pso);
+            }
         }
         i = j;
     }
@@ -1281,6 +1323,7 @@ uint64_t ui_gpu_render_scene(
     const ClipRect *clips, uint32_t clip_count,
     float sidebar_w_pt
 ) {
+    const uint64_t started = getenv("BLOOD_UI_GPU_TRACE") ? now_ns() : 0;
     if (!g) return 0;
     uint32_t ic_prefix = g->icon_run_prefix;
     g->icon_run_prefix = 0u;
@@ -1489,6 +1532,7 @@ uint64_t ui_gpu_render_scene(
     }
     g->prev_clip_count = cn;
 
+    const uint64_t got = started ? now_ns() : 0;
     WGPUCommandEncoder enc = create_encoder_checked(g);
     if (!enc) {
         release_unpresented_frame(g, view, frame_tex);
@@ -1561,8 +1605,10 @@ uint64_t ui_gpu_render_scene(
         release_unpresented_frame(g, view, frame_tex);
         return 0;
     }
+    const uint64_t encoded = started ? now_ns() : 0;
     wgpuQueueSubmit(g->queue, 1, &cb);
     wgpuCommandBufferRelease(cb);
+    const uint64_t submitted = started ? now_ns() : 0;
     bool presented = true;
     if (!g->headless) {
         if (is_device_lost(g)) {
@@ -1585,6 +1631,13 @@ uint64_t ui_gpu_render_scene(
     }
     uint64_t t1 = now_ns();
     if (!is_device_lost(g)) wgpuDevicePoll(g->device, g->headless, NULL);
+    if (started) {
+        fprintf(stderr, "frame %u %u %llu %llu %llu %llu %llu %llu %llu\n",
+            qn, in_n, (unsigned long long)started, (unsigned long long)(t0 - started),
+            (unsigned long long)(got - t0), (unsigned long long)(encoded - got),
+            (unsigned long long)(submitted - encoded), (unsigned long long)(t1 - submitted),
+            (unsigned long long)(now_ns() - t1));
+    }
     return present_elapsed_us(presented, t0, t1);
 }
 
@@ -2012,6 +2065,7 @@ void ui_gpu_destroy(UiGpu *g) {
     if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
     for (int i = 0; i < 6; i++) if (bufs[i]) wgpuBufferRelease(bufs[i]);
+    if (g->opaque_pso) wgpuRenderPipelineRelease(g->opaque_pso);
     WGPURenderPipeline psos[5] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso };
     for (int i = 0; i < 5; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
     if (g->image_pl) wgpuPipelineLayoutRelease(g->image_pl);

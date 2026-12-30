@@ -9,7 +9,10 @@ Package {
     test_caps: [.Env, .Fs, .Process]
     deps: []
     ffi: Ffi {
-        symbols: ["blood_ui_desktop_*"]
+        symbols: [
+            "blood_ui_desktop_*", "@indirect", "dlsym", "memcpy", "NSApp",
+            "objc_getAssociatedObject", "objc_setAssociatedObject", "pipe", "fcntl", "close", "read", "write"
+        ]
         common: Link { include_dirs: ["."] }
         macos: Link {
             c_sources: ["mac/desktop_mac.m", "darwin/keychain_darwin.m"]

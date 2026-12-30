@@ -32,6 +32,14 @@ priv fn dialog_panel_header<Msg>(
     }
 }
 
+/// Fill a modal stack with a transparent outside-click target, skipped by Tab and accessibility.
+/// Place it before the input-blocking panel. The stack supplies the tint and the caller binds Escape.
+pub fn scrim<Msg>(mut v: ui.View<Msg>, key: str, move on_close: Msg) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() }), w: .Fill, h: .Fill })
+    v.on_click(move on_close)
+    v.decorative()
+}
+
 /// Renders a modal overlay dialog themed by `theme` when `open` is true.
 ///
 /// Window-wide isolation of enclosing or unscoped `View.key` shortcuts requires the scrim to

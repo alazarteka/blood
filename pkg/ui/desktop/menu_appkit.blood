@@ -1,0 +1,220 @@
+/// A menu command is validated at dispatch as well as during menu tracking.
+/// The active native key window can change between Blood event-loop turns.
+namespace ui.desktop
+
+priv const MENU_DISPATCH: u64 = 1
+priv const MENU_SAVE: u64 = 2
+
+priv fn menu_route(command: u64, item: u64) -> u64 needs { MenuBar } {
+    if !menu_main() || menu_saved(command, c"bloodMenuItem") != item { return 0 }
+    let app = menu_app()
+    if menu_get(app, c"modalWindow") != 0 { return 0 }
+    let key = menu_get(app, c"keyWindow")
+    let document = menu_value(command, c"bloodDocumentAction")
+    let settings = menu_value(command, c"bloodSettingsAction")
+    if key == 0 {
+        // Closing a detached window can briefly leave no key window.
+        if settings == MENU_DISPATCH { return MENU_DISPATCH }
+        if document != MENU_DISPATCH || menu_flag(menu_saved(app, c"bloodActiveSettings"), c"isVisible") { return 0 }
+        let windows = menu_get(app, c"windows")
+        for i in 0..menu_get(windows, c"count") {
+            let window = menu_one(windows, c"objectAtIndex:", i)
+            if menu_flag(window, c"isVisible") && menu_flag(window, c"canBecomeMainWindow") { return MENU_DISPATCH }
+        }
+        return 0
+    }
+    if !menu_test(key, c"isKindOfClass:", menu_class(c"BloodSettingsWindow")) {
+        return if document == MENU_DISPATCH { MENU_DISPATCH } else { 0 }
+    }
+    if settings == MENU_SAVE && menu_flag(key, c"canSaveSettings") { return MENU_SAVE }
+    if settings == MENU_DISPATCH { MENU_DISPATCH } else { 0 }
+}
+
+/// NSApp owns the nonblocking pipe for the lifetime of the menu. Each
+/// write is one atomic i64 record. A wake can never alias a u32 command.
+priv fn menu_enqueue(event: i64) -> bool needs { MenuBar } {
+    let output = menu_saved(menu_app(), c"bloodMenuWrite")
+    if output == 0 { return false }
+    let fd = menu_get(output, c"intValue").to_i32()
+    loop {
+        let n = MenuBar.send(fd, [event], 8) catch {
+            std.os.Errno { code } => if code == std.os.EINTR { continue } else { return false }
+        }
+        return n == 8
+    }
+}
+
+pub fn MenuBar.wake() -> i32 needs { MenuBar } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    if menu_main() && menu_enqueue(-2) { 1 } else { 0 }
+}
+
+pub fn MenuBar.read() -> i64 needs { MenuBar } {
+    if !(std.os.target() is .MacOs) || !menu_main() { return -1 }
+    let input = menu_saved(menu_app(), c"bloodMenuRead")
+    if input == 0 { return -1 }
+    let value = [0i64]
+    let fd = menu_get(input, c"intValue").to_i32()
+    loop {
+        let n = MenuBar.receive(fd, mut value, 8) catch {
+            std.os.Errno { code } => if code == std.os.EINTR { continue } else { return -1 }
+        }
+        return if n == 8 { value[0] } else { -1 }
+    }
+}
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_validate")
+priv fn validate_command(command: u64, _cmd: u64, item: u64) -> u8 {
+    provide { std.Unsafe } { provide { MenuBar } {
+        if menu_route(command, item) != 0 { 1 } else { 0 }
+    } }
+}
+
+@target(os: "macos")
+@c_fn("blood_ui_desktop_choose")
+priv fn choose_command(command: u64, _cmd: u64, item: u64) {
+    provide { std.Unsafe } { provide { MenuBar } {
+        let route = menu_route(command, item)
+        if route == MENU_SAVE {
+            menu_put(menu_get(menu_app(), c"keyWindow"), c"saveSettings:", item)
+        } else if route == MENU_DISPATCH && !menu_enqueue(menu_value(command, c"bloodCommandID").to_i64()) {
+            if std.os.macos() { MenuBar.beep(menu_symbol(c"NSBeep")) }
+            else { menu_call(menu_get(menu_class(c"NSGraphicsContext"), c"currentContext"), c"NSBeep") }
+        }
+    } }
+}
+
+priv fn menu_register_command() -> bool needs { MenuBar } {
+    if menu_class(c"BloodMenuCommand") != 0 { return true }
+    let cls = MenuBar.subclass(menu_symbol(c"objc_allocateClassPair"), menu_class(c"NSObject"), c"BloodMenuCommand", 0)
+    if cls == 0 { return false }
+    if !menu_method(cls, c"validateMenuItem:", MenuBar.validate_fn().raw(), menu_bool_signature(true))
+        || !menu_method(cls, c"choose:", MenuBar.choose_fn().raw(), c"v@:@") {
+        MenuBar.register(menu_symbol(c"objc_disposeClassPair"), cls)
+        return false
+    }
+    MenuBar.register(menu_symbol(c"objc_registerClassPair"), cls)
+    true
+}
+
+priv fn menu_separator(menu: u64, index: u64) needs { MenuBar } {
+    let separator = menu_get(menu_class(c"NSMenuItem"), c"separatorItem")
+    MenuBar.both(menu_send(), menu, menu_selector(c"insertItem:atIndex:"), separator, index)
+}
+
+priv fn menu_add(menu: u64, label: u64, action: u64, shortcut: u64, index: u64) -> u64 needs { MenuBar } {
+    MenuBar.item(menu_send(), menu, menu_selector(c"insertItemWithTitle:action:keyEquivalent:atIndex:"), label, action, shortcut, index)
+}
+
+priv fn menu_new(title: u64) -> u64 needs { MenuBar } {
+    let menu = menu_one(menu_get(menu_class(c"NSMenu"), c"alloc"), c"initWithTitle:", title)
+    menu_get(menu, c"autorelease")
+}
+
+/// Returns a borrowed descriptor after opening the first shell window.
+/// Repeated calls leave existing menus and pending commands intact.
+pub fn MenuBar.open() -> i32 needs { MenuBar } {
+    if !(std.os.target() is .MacOs) || !menu_main() { return -1 }
+    let app = menu_app()
+    if app == 0 { return -1 }
+    let existing = menu_saved(app, c"bloodMenuRead")
+    if existing != 0 { return menu_get(existing, c"intValue").to_i32() }
+    let pool = menu_pool()
+    defer menu_call(pool, c"drain")
+    if !menu_register_settings() || !menu_register_command() { return -1 }
+    let bar = menu_get(app, c"mainMenu")
+    if menu_get(bar, c"numberOfItems") < 2 { return -1 }
+    let application = menu_get(menu_one(bar, c"itemAtIndex:", 0), c"submenu")
+    let channel = [-1i32, -1]
+    if application == 0 || MenuBar.pipe(mut channel) != 0 { return -1 }
+    for fd in channel {
+        if MenuBar.control(fd, std.os.F_SETFL, std.os.O_NONBLOCK) < 0 || MenuBar.control(fd, std.os.F_SETFD, 1) < 0 {
+            let _ = MenuBar.close(channel[0])
+            let _ = MenuBar.close(channel[1])
+            return -1
+        }
+    }
+    menu_keep(app, c"bloodMenuRead", menu_number(channel[0].to_u64()))
+    menu_keep(app, c"bloodMenuWrite", menu_number(channel[1].to_u64()))
+    menu_keep(app, c"bloodMenuCommands", menu_get(menu_class(c"NSMutableDictionary"), c"dictionary"))
+    let about = menu_one(menu_string("About "), c"stringByAppendingString:", menu_get(application, c"title"))
+    let _ = menu_add(application, about, menu_selector(c"orderFrontStandardAboutPanel:"), menu_string(""), 0)
+    menu_separator(application, 1)
+    menu_keep(app, c"bloodApplicationIndex", menu_number(2))
+    if std.os.macos() {
+        let title = menu_string("Services")
+        let services = menu_new(title)
+        let item = menu_add(application, title, 0, menu_string(""), 2)
+        menu_put(item, c"setSubmenu:", services)
+        menu_put(app, c"setServicesMenu:", services)
+        menu_separator(application, 3)
+    }
+    channel[0]
+}
+
+priv fn find_menu(group: u32, name: u64) -> u64 needs { MenuBar } {
+    let bar = menu_get(menu_app(), c"mainMenu")
+    let count = menu_get(bar, c"numberOfItems")
+    if count < 2 { return 0 }
+    if group == 1 { return menu_get(menu_one(bar, c"itemAtIndex:", 0), c"submenu") }
+    for i in 0..count {
+        let menu = menu_get(menu_one(bar, c"itemAtIndex:", i), c"submenu")
+        if menu_test(menu_get(menu, c"title"), c"isEqualToString:", name) { return menu }
+    }
+    let index = if group == 2 { 1u64 } else { count - 1 }
+    let raw = menu_get(menu_class(c"NSMenuItem"), c"alloc")
+    let item = MenuBar.init_item(menu_send(), raw, menu_selector(c"initWithTitle:action:keyEquivalent:"), name, 0, menu_string(""))
+    defer menu_call(item, c"release")
+    let menu = menu_new(name)
+    menu_put(item, c"setSubmenu:", menu)
+    MenuBar.both(menu_send(), bar, menu_selector(c"insertItem:atIndex:"), item, index)
+    menu
+}
+
+pub fn MenuBar.insert(group: u32, name: [u8], title: [u8], key: [u8], shift: u32, id: u32) needs { MenuBar } {
+    if !(std.os.target() is .MacOs) || !menu_main() || group > 2 || name.len == 0 { return }
+    let app = menu_app()
+    let commands = menu_saved(app, c"bloodMenuCommands")
+    if commands == 0 { return }
+    let pool = menu_pool()
+    defer menu_call(pool, c"drain")
+    let number = menu_number(id.to_u64())
+    if menu_one(commands, c"objectForKey:", number) != 0 { return }
+    let menu = menu_string(name)
+    let label = menu_string(title)
+    let shortcut = menu_string(key)
+    if menu == 0 || label == 0 || shortcut == 0 { return }
+    let into = find_menu(group, menu)
+    if into == 0 { return }
+    let at = menu_get(into, c"numberOfItems")
+    if group == 1 {
+        at = menu_value(app, c"bloodApplicationIndex")
+        if at == 2 { menu_separator(into, at) }
+        menu_keep(app, c"bloodApplicationIndex", menu_number(at + 1))
+    }
+    if title.len == 0 { menu_separator(into, at); return }
+    let command = menu_get(menu_get(menu_class(c"BloodMenuCommand"), c"alloc"), c"init")
+    defer menu_call(command, c"release")
+    let item = menu_add(into, label, menu_selector(c"choose:"), shortcut, at)
+    if shift != 0 { menu_put(item, c"setKeyEquivalentModifierMask:", (1 << 20) | (1 << 17)) }
+    menu_keep(command, c"bloodMenuItem", item)
+    menu_keep(command, c"bloodCommandID", number)
+    menu_put(item, c"setTarget:", command)
+    MenuBar.both(menu_send(), commands, menu_selector(c"setObject:forKey:"), command, number)
+}
+
+pub fn MenuBar.update(id: u32, document: u32, settings: u32, checked: u32) needs { MenuBar } {
+    if !(std.os.target() is .MacOs) || !menu_main() { return }
+    let commands = menu_saved(menu_app(), c"bloodMenuCommands")
+    if commands == 0 { return }
+    let pool = menu_pool()
+    defer menu_call(pool, c"drain")
+    let command = menu_one(commands, c"objectForKey:", menu_number(id.to_u64()))
+    if command == 0 { return }
+    menu_keep(command, c"bloodDocumentAction", menu_number(document.to_u64()))
+    menu_keep(command, c"bloodSettingsAction", menu_number(settings.to_u64()))
+    let item = menu_saved(command, c"bloodMenuItem")
+    let state = if checked == 0 { 0u64 } else { 1u64 }
+    if menu_get(item, c"state") != state { menu_put(item, c"setState:", state) }
+}
